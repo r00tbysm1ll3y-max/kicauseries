@@ -1,6 +1,7 @@
 import { createReadStream, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ReadStream } from 'node:fs';
+import { Readable } from 'node:stream';
+import type { ReadableStream as WebReadableStream } from 'node:stream/web';
 
 /**
  * Penyimpanan foto produk. Ada dua implementasi:
@@ -12,8 +13,11 @@ export interface FileStorage {
   readonly kind: 'local' | 'supabase' | 'vercel-blob';
   /** Simpan file, kembalikan URL yang bisa dipakai di <img src> */
   save(name: string, data: Buffer, contentType: string): Promise<string>;
-  /** Khusus penyimpanan lokal: baca file untuk /uploads/<nama> */
-  openLocal?(name: string): { stream: ReadStream; contentType: string } | null;
+  /**
+   * Baca file untuk disajikan di /uploads/<nama> (penyimpanan lokal & Blob private).
+   * Tidak ada = file punya URL publik sendiri.
+   */
+  open?(name: string): Promise<{ stream: Readable; contentType: string } | null>;
 }
 
 export const EXT_MIME: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
@@ -33,35 +37,61 @@ export class LocalFileStorage implements FileStorage {
     return `/uploads/${name}`;
   }
 
-  openLocal(name: string) {
+  async open(name: string) {
     const file = join(this.dir, name);
     if (!SAFE_NAME.test(name) || !existsSync(file)) return null;
-    return { stream: createReadStream(file), contentType: EXT_MIME[name.split('.').pop() ?? ''] ?? 'application/octet-stream' };
+    return { stream: createReadStream(file) as Readable, contentType: EXT_MIME[name.split('.').pop() ?? ''] ?? 'application/octet-stream' };
   }
 }
 
 /**
  * Vercel Blob. Token dibaca dari BLOB_READ_WRITE_TOKEN (otomatis terisi bila Blob store
- * di-connect ke project di dashboard Vercel). Foto disimpan publik di folder "produk/".
+ * di-connect ke project). Foto disimpan di folder "produk/".
+ * - Store PUBLIC  → URL langsung dari Blob (paling cepat)
+ * - Store PRIVATE → disimpan privat, disajikan lewat /uploads/<nama> oleh server web
+ * Jenis store dideteksi otomatis (atau dipaksa lewat BLOB_ACCESS=public|private).
  */
 export class VercelBlobFileStorage implements FileStorage {
   readonly kind = 'vercel-blob' as const;
   private readonly token: string;
-  constructor(token: string) {
+  private access: 'public' | 'private' | null;
+  constructor(token: string, access?: string) {
     this.token = token;
+    this.access = access === 'public' || access === 'private' ? access : null;
   }
 
   async save(name: string, data: Buffer, contentType: string) {
     if (!SAFE_NAME.test(name)) throw new Error('Nama file tidak valid.');
     const { put } = await import('@vercel/blob');
-    const blob = await put(`produk/${name}`, data, {
-      access: 'public',
-      token: this.token,
-      contentType,
-      addRandomSuffix: false, // nama file sudah unik
-      cacheControlMaxAge: 31536000,
-    });
-    return blob.url;
+    // nama file sudah unik → tanpa akhiran acak
+    const opts = { token: this.token, contentType, addRandomSuffix: false, cacheControlMaxAge: 31536000 };
+    if (this.access !== 'private') {
+      try {
+        const blob = await put(`produk/${name}`, data, { ...opts, access: 'public' });
+        this.access = 'public';
+        return blob.url;
+      } catch (publicErr) {
+        if (this.access === 'public') throw publicErr; // store sudah terbukti public → error lain
+        // Kemungkinan store private (menolak akses public) → coba mode private
+        try {
+          await put(`produk/${name}`, data, { ...opts, access: 'private' });
+        } catch {
+          throw publicErr;
+        }
+        this.access = 'private';
+        return `/uploads/${name}`;
+      }
+    }
+    await put(`produk/${name}`, data, { ...opts, access: 'private' });
+    return `/uploads/${name}`;
+  }
+
+  async open(name: string) {
+    if (!SAFE_NAME.test(name)) return null;
+    const { get } = await import('@vercel/blob');
+    const r = await get(`produk/${name}`, { access: 'private', token: this.token });
+    if (!r || r.statusCode !== 200) return null;
+    return { stream: Readable.fromWeb(r.stream as unknown as WebReadableStream), contentType: r.blob.contentType };
   }
 }
 

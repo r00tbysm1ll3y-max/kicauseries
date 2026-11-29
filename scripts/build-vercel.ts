@@ -71,6 +71,8 @@ const config = {
     { src: '^/assets/(.*)$', headers: { 'cache-control': 'public, max-age=31536000, immutable' }, continue: true },
     { src: '^/products/(.*)$', headers: { 'cache-control': 'public, max-age=604800' }, continue: true },
     { src: '^/api/(.*)$', dest: '/api' },
+    // Foto dari Blob store private disajikan oleh fungsi API
+    { src: '^/uploads/(.*)$', dest: '/api' },
     { handle: 'filesystem' },
     { src: '^/(.*)$', dest: '/index.html' },
   ],

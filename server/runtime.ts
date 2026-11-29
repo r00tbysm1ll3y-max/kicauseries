@@ -62,7 +62,7 @@ export async function createRuntime(): Promise<Runtime> {
   const supaUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, '');
   const supaKey = (process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY)?.trim();
   const files: FileStorage = blobToken
-    ? new VercelBlobFileStorage(blobToken)
+    ? new VercelBlobFileStorage(blobToken, process.env.BLOB_ACCESS)
     : supaUrl && supaKey
       ? new SupabaseFileStorage(supaUrl, supaKey, process.env.SUPABASE_BUCKET?.trim() || 'produk')
       : new LocalFileStorage(UPLOAD_DIR);

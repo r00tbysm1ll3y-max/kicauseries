@@ -612,11 +612,12 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
 
     // Foto hasil unggahan admin (hanya untuk penyimpanan lokal): /uploads/<nama-file>
     if (isUpload) {
-      const local = files.openLocal?.(url.pathname.slice('/uploads/'.length));
+      const local = await files.open?.(url.pathname.slice("/uploads/".length)).catch(() => null);
       if (!local) return send(res, 404, { error: 'Foto tidak ditemukan.' });
       res.writeHead(200, {
         'Content-Type': local.contentType,
-        'Cache-Control': 'public, max-age=31536000, immutable',
+        // s-maxage: disimpan di CDN Vercel sehingga Blob tidak dibaca ulang tiap kali foto ditampilkan
+        'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
         'X-Content-Type-Options': 'nosniff',
       });
       local.stream.pipe(res);
