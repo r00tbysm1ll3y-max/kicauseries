@@ -260,6 +260,21 @@ const placeOrder = async (store: Store, body: Partial<CheckoutPayload>): Promise
   });
 };
 
+/** Petunjuk singkat penyebab gagal konek database (tanpa membocorkan password / alamat) */
+const dbErrorHint = (e: unknown): string => {
+  const err = e as { code?: string; message?: string };
+  const code = String(err?.code ?? '');
+  const msg = String(err?.message ?? '');
+  if (msg.includes('DATABASE_URL belum diisi')) return 'DATABASE_URL belum diisi di Environment Variables (lalu Redeploy).';
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'Alamat database tidak ditemukan — periksa host di DATABASE_URL.';
+  if (code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'CONNECT_TIMEOUT')
+    return 'Database tidak bisa dihubungi — periksa host/port di DATABASE_URL.';
+  if (code === '28P01' || code === '28000') return 'Username atau password database salah.';
+  if (code === '3D000') return 'Nama database di DATABASE_URL tidak ada.';
+  if (code === 'ERR_INVALID_URL' || /Invalid URL/i.test(msg)) return 'Format DATABASE_URL tidak valid (password berisi karakter khusus?).';
+  return `Coba lagi sebentar${code ? ` (kode: ${code})` : ''}.`;
+};
+
 /* ───────────── router ───────────── */
 
 type Handler = (ctx: { req: IncomingMessage; res: ServerResponse; params: string[]; url: URL; body: () => Promise<unknown> }) => Promise<unknown> | unknown;
@@ -591,7 +606,7 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
       await ensureReady();
     } catch (e) {
       console.error('[api] gagal menyiapkan database', e);
-      return send(res, 503, { error: 'Server sedang tidak bisa terhubung ke database. Coba lagi sebentar.' });
+      return send(res, 503, { error: `Server sedang tidak bisa terhubung ke database. ${dbErrorHint(e)}` });
     }
 
     // Foto hasil unggahan admin (hanya untuk penyimpanan lokal): /uploads/<nama-file>

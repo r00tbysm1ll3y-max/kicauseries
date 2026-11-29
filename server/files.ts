@@ -4,11 +4,12 @@ import type { ReadStream } from 'node:fs';
 
 /**
  * Penyimpanan foto produk. Ada dua implementasi:
- * - LocalFileStorage    → folder data/uploads (development / VPS), disajikan di /uploads/<nama>
- * - SupabaseFileStorage → Supabase Storage (online / Vercel), URL publik dari Supabase
+ * - LocalFileStorage      → folder data/uploads (development / VPS), disajikan di /uploads/<nama>
+ * - VercelBlobFileStorage → Vercel Blob (online / Vercel), URL publik dari Blob
+ * - SupabaseFileStorage   → Supabase Storage (alternatif)
  */
 export interface FileStorage {
-  readonly kind: 'local' | 'supabase';
+  readonly kind: 'local' | 'supabase' | 'vercel-blob';
   /** Simpan file, kembalikan URL yang bisa dipakai di <img src> */
   save(name: string, data: Buffer, contentType: string): Promise<string>;
   /** Khusus penyimpanan lokal: baca file untuk /uploads/<nama> */
@@ -36,6 +37,31 @@ export class LocalFileStorage implements FileStorage {
     const file = join(this.dir, name);
     if (!SAFE_NAME.test(name) || !existsSync(file)) return null;
     return { stream: createReadStream(file), contentType: EXT_MIME[name.split('.').pop() ?? ''] ?? 'application/octet-stream' };
+  }
+}
+
+/**
+ * Vercel Blob. Token dibaca dari BLOB_READ_WRITE_TOKEN (otomatis terisi bila Blob store
+ * di-connect ke project di dashboard Vercel). Foto disimpan publik di folder "produk/".
+ */
+export class VercelBlobFileStorage implements FileStorage {
+  readonly kind = 'vercel-blob' as const;
+  private readonly token: string;
+  constructor(token: string) {
+    this.token = token;
+  }
+
+  async save(name: string, data: Buffer, contentType: string) {
+    if (!SAFE_NAME.test(name)) throw new Error('Nama file tidak valid.');
+    const { put } = await import('@vercel/blob');
+    const blob = await put(`produk/${name}`, data, {
+      access: 'public',
+      token: this.token,
+      contentType,
+      addRandomSuffix: false, // nama file sudah unik
+      cacheControlMaxAge: 31536000,
+    });
+    return blob.url;
   }
 }
 

@@ -37,6 +37,10 @@ Variabel lingkungan (opsional):
 - Hosting harus punya penyimpanan disk permanen (VPS, Railway/Render dengan volume). Hosting
   statis/serverless (Netlify, Vercel) **tidak cocok** karena database berupa file.
 
+## Deploy ke Vercel
+
+Database Postgres (Neon) + foto di Vercel Blob. Panduan: [docs/DEPLOY-VERCEL.md](docs/DEPLOY-VERCEL.md).
+
 ## Integrasi Jubelio
 
 Sudah disiapkan, tinggal diaktifkan dengan mengisi akses API di file `.env`.
