@@ -18,6 +18,7 @@ import type { CheckoutPayload } from '../types/shop';
 import { formatRupiah } from '../data/catalog';
 import { buildOrderWaText, evaluateVoucher, isVoucherUsable, waLink } from '../lib/utils';
 import type { Store } from '../store/useStore';
+import { ApiError } from '../lib/api';
 import { ProductImage } from './ProductImage';
 import { variantPrice, variantSku, variantStock } from '../lib/product';
 
@@ -41,6 +42,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, store }
   const [address, setAddress] = useState(buyer.address);
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [sendError, setSendError] = useState('');
   const [sentLink, setSentLink] = useState('');
   const [sentId, setSentId] = useState('');
 
@@ -149,17 +151,26 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, store }
 
     let orderId = '';
     try {
-      // Catat pesanan di Seller Centre. Kalau gagal, pesanan tetap dikirim lewat WhatsApp.
+      // Catat pesanan di Seller Centre
       const order = await store.placeOrder(
         payload,
         selected.map((l) => l.item.id),
         { name: msgBase.buyerName, phone: msgBase.buyerPhone, address: msgBase.buyerAddress }
       );
       orderId = order.id;
-    } catch {
+    } catch (err) {
+      // Data pesanan ditolak server (mis. nomor WA tidak valid, produk habis dijual) → beri tahu pembeli, keranjang tetap
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500) {
+        waWindow?.close();
+        setSendError(err.message);
+        setSubmitting(false);
+        return;
+      }
+      // Server/jaringan bermasalah → pesanan tetap dikirim lewat WhatsApp agar tidak hilang
       const ids = new Set(selected.map((l) => l.item.id));
       setCart((prev) => prev.filter((i) => !ids.has(i.id)));
     }
+    setSendError('');
 
     const link = waLink(settings.whatsapp, buildOrderWaText({ ...msgBase, orderId: orderId || undefined }));
     if (waWindow) waWindow.location.href = link;
@@ -263,6 +274,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, store }
                     id="co-name"
                     required
                     autoComplete="name"
+                    maxLength={80}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Nama lengkap"
@@ -277,7 +289,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, store }
                     type="tel"
                     inputMode="tel"
                     autoComplete="tel"
-                    pattern="[0-9+\-\s]{9,18}"
+                    pattern="[+]?[0-9][0-9\-\s]{8,18}"
+                    maxLength={20}
                     title="Masukkan nomor WhatsApp yang valid, contoh 0812-3456-7890"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
@@ -292,6 +305,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, store }
                     required
                     rows={3}
                     autoComplete="street-address"
+                    maxLength={400}
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="Jalan, kelurahan, kecamatan, kota/kabupaten — untuk hitung ongkir"
@@ -521,6 +535,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ isOpen, onClose, store }
             {unavailable.length > 0 && (
               <p className="mb-2 text-[11px] font-semibold text-red-600">
                 Ada {unavailable.length} produk yang sudah tidak dijual. Hapus dulu dari keranjang.
+              </p>
+            )}
+            {step === 'checkout' && sendError && (
+              <p role="alert" className="mb-2 text-[11px] font-semibold text-red-600">
+                {sendError}
               </p>
             )}
             <div className="flex items-center justify-between gap-3">

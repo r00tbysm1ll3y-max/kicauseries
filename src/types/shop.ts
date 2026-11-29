@@ -125,6 +125,8 @@ export interface OrderItem {
   price: number;
   isCustom?: boolean;
   customNotes?: string;
+  /** Jumlah stok yang benar-benar dipotong saat pesanan diproses (dikembalikan persis saat dibatalkan) */
+  stockTaken?: number;
 }
 
 export interface StoreOrder {

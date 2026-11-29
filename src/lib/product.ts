@@ -42,7 +42,7 @@ export const normalizeProduct = (p: Product): Product => {
   if (opts.length === 0) {
     const { variantOptions: _drop, ...rest } = p;
     void _drop;
-    return { ...rest, variants: p.variants.length ? p.variants : ['Standar'] };
+    return { ...rest, variants: Array.isArray(p.variants) && p.variants.length ? p.variants : ['Standar'] };
   }
   const allStock = opts.every((v) => typeof v.stock === 'number');
   const priced = opts.filter((v) => typeof v.price === 'number').map((v) => v.price as number);

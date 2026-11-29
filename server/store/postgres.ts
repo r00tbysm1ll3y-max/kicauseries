@@ -91,7 +91,10 @@ export class PostgresDriver implements Driver {
     return (await this.sql<{ data: Product }[]>`SELECT data FROM products ORDER BY sort ASC`).map((r) => PostgresDriver.parse<typeof r.data>(r.data));
   }
   async getProduct(id: string) {
-    const [row] = await this.sql<{ data: Product }[]>`SELECT data FROM products WHERE id = ${id}`;
+    // Di dalam transaksi baris dikunci (FOR UPDATE) agar dua pesanan tidak memotong stok bersamaan secara salah
+    const [row] = this.inTx
+      ? await this.sql<{ data: Product }[]>`SELECT data FROM products WHERE id = ${id} FOR UPDATE`
+      : await this.sql<{ data: Product }[]>`SELECT data FROM products WHERE id = ${id}`;
     return row ? PostgresDriver.parse<typeof row.data>(row.data) : undefined;
   }
   async putProduct(p: Product, sort?: number) {
@@ -112,7 +115,10 @@ export class PostgresDriver implements Driver {
     return (await this.sql<{ data: StoreOrder }[]>`SELECT data FROM orders ORDER BY created_ts DESC`).map((r) => PostgresDriver.parse<typeof r.data>(r.data));
   }
   async getOrder(id: string) {
-    const [row] = await this.sql<{ data: StoreOrder }[]>`SELECT data FROM orders WHERE id = ${id}`;
+    // Di dalam transaksi: kunci pesanan agar klik ganda "Diproses" tidak memotong stok dua kali
+    const [row] = this.inTx
+      ? await this.sql<{ data: StoreOrder }[]>`SELECT data FROM orders WHERE id = ${id} FOR UPDATE`
+      : await this.sql<{ data: StoreOrder }[]>`SELECT data FROM orders WHERE id = ${id}`;
     return row ? PostgresDriver.parse<typeof row.data>(row.data) : undefined;
   }
   async putOrder(o: StoreOrder) {

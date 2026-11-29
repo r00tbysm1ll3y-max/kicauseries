@@ -68,7 +68,10 @@ const readBody = (req: IncomingMessage): Promise<unknown> =>
     req.on('end', () => {
       if (!chunks.length) return resolve({});
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const data: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        // Semua endpoint menerima objek JSON (bukan null / angka / array)
+        if (data === null || typeof data !== 'object' || Array.isArray(data)) throw new Error('bukan objek');
+        resolve(data);
       } catch {
         reject(new HttpError(400, 'Format JSON tidak valid.'));
       }
@@ -118,25 +121,43 @@ const rateLimit = (key: string, limit: number, windowMs: number) => {
   if (b.count > limit) throw new HttpError(429, `Terlalu banyak permintaan. Coba lagi dalam ${Math.ceil((b.reset - now) / 1000)} detik.`);
 };
 
-/** Potong (-1) / kembalikan (+1) stok sesuai item pesanan, termasuk stok per varian. */
-const applyStock = async (db: Store, items: OrderItem[], direction: 1 | -1) => {
+/**
+ * Potong (-1) / kembalikan (+1) stok sesuai item pesanan, termasuk stok per varian.
+ * Mengembalikan item dengan `stockTaken` = jumlah yang benar-benar dipotong (stok tidak bisa di bawah 0),
+ * sehingga saat dibatalkan stok dikembalikan persis sebanyak itu — tidak lebih.
+ */
+const applyStock = async (db: Store, items: OrderItem[], direction: 1 | -1): Promise<OrderItem[]> => {
+  const out: OrderItem[] = [];
   for (const i of items) {
-    if (i.isCustom || !i.productId) continue;
+    if (i.isCustom || !i.productId) {
+      out.push(i);
+      continue;
+    }
     const p = await db.getProduct(i.productId);
-    if (!p) continue;
-    const delta = direction * i.quantity;
-    const soldCount = Math.max(0, p.soldCount - delta);
+    if (!p) {
+      out.push(direction === -1 ? { ...i, stockTaken: 0 } : { ...i, stockTaken: undefined });
+      continue;
+    }
+    const amount = direction === -1 ? i.quantity : (i.stockTaken ?? i.quantity);
+    const delta = direction * amount;
+    const soldCount = Math.max(0, p.soldCount - direction * i.quantity);
     const hasVariantStock = p.variantOptions?.some((v) => v.name === i.variant && typeof v.stock === 'number');
-    const next: Product = hasVariantStock
-      ? normalizeProduct({
-          ...p,
-          variantOptions: p.variantOptions!.map((v) =>
-            v.name === i.variant && typeof v.stock === 'number' ? { ...v, stock: Math.max(0, v.stock + delta) } : v
-          ),
-        })
-      : { ...p, stock: Math.max(0, p.stock + delta) };
+    const next: Product = normalizeProduct(
+      hasVariantStock
+        ? {
+            ...p,
+            variantOptions: p.variantOptions!.map((v) =>
+              v.name === i.variant && typeof v.stock === 'number' ? { ...v, stock: Math.max(0, v.stock + delta) } : v
+            ),
+          }
+        : { ...p, stock: Math.max(0, p.stock + delta) }
+    );
     await db.putProduct({ ...next, soldCount, soldLabel: soldLabelFor(soldCount) });
+    const counter = (x: Product) =>
+      hasVariantStock ? (x.variantOptions!.find((v) => v.name === i.variant)?.stock ?? 0) : x.stock;
+    out.push(direction === -1 ? { ...i, stockTaken: Math.max(0, counter(p) - counter(next)) } : { ...i, stockTaken: undefined });
   }
+  return out;
 };
 
 /** Semua SKU (induk + varian) milik produk */
@@ -325,24 +346,27 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
   on('POST', '/api/products/:id/reviews', async ({ req, params, body }) => {
     rateLimit(`review:${clientIp(req)}`, 5, 10 * 60_000);
     const b = (await body()) as Partial<ProductReview>;
-    const p = await db.getProduct(decodeURIComponent(params[0]));
-    if (!p || p.isHidden) throw new HttpError(404, 'Produk tidak ditemukan.');
-    const review: ProductReview = {
-      id: genId('r'),
-      author: str(b.author, 40, 'Nama', false) || 'Pembeli',
-      rating: int(b.rating, 1, 5, 'Rating'),
-      variant: p.variants.includes(String(b.variant)) ? String(b.variant) : p.variants[0],
-      comment: str(b.comment, 500, 'Ulasan'),
-      date: nowLabel(),
-    };
-    const n = Math.max(1, p.reviews.length);
-    const updated: Product = {
-      ...p,
-      rating: Math.round(((p.rating * n + review.rating) / (n + 1)) * 10) / 10,
-      reviews: [review, ...p.reviews],
-    };
-    await db.putProduct(updated);
-    return { product: updated };
+    // Dalam transaksi (baris produk dikunci) agar tidak menimpa perubahan stok yang terjadi bersamaan
+    return db.tx(async (t) => {
+      const p = await t.getProduct(decodeURIComponent(params[0]));
+      if (!p || p.isHidden) throw new HttpError(404, 'Produk tidak ditemukan.');
+      const review: ProductReview = {
+        id: genId('r'),
+        author: str(b.author, 40, 'Nama', false) || 'Pembeli',
+        rating: int(b.rating, 1, 5, 'Rating'),
+        variant: p.variants.includes(String(b.variant)) ? String(b.variant) : p.variants[0],
+        comment: str(b.comment, 500, 'Ulasan'),
+        date: nowLabel(),
+      };
+      const n = Math.max(1, p.reviews.length);
+      const updated: Product = {
+        ...p,
+        rating: Math.round(((p.rating * n + review.rating) / (n + 1)) * 10) / 10,
+        reviews: [review, ...p.reviews],
+      };
+      await t.putProduct(updated);
+      return { product: updated };
+    });
   });
 
   /* ── auth admin ── */
@@ -457,10 +481,10 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
         // Stok dipotong saat pesanan "jadi" (Diproses/Dikirim/Selesai), dikembalikan bila dibatalkan / dikembalikan ke konfirmasi
         const shouldDeduct = COMMITTED_STATUSES.includes(b.status);
         if (shouldDeduct && !o.stockDeducted) {
-          await applyStock(t, o.items, -1);
+          next.items = await applyStock(t, o.items, -1);
           becameCommitted = true;
         }
-        if (!shouldDeduct && o.stockDeducted) await applyStock(t, o.items, 1);
+        if (!shouldDeduct && o.stockDeducted) next.items = await applyStock(t, o.items, 1);
         next = {
           ...next,
           status: b.status,
@@ -626,6 +650,11 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
         'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
         'X-Content-Type-Options': 'nosniff',
       });
+      // Bila unduhan dari Blob putus di tengah jalan, tutup respons tanpa menjatuhkan server
+      local.stream.on('error', (err) => {
+        console.error('[api] gagal membaca foto', err);
+        res.destroy();
+      });
       local.stream.pipe(res);
       return;
     }
@@ -638,7 +667,13 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
         // Lindungi dari CSRF: permintaan pengubah data harus dari origin yang sama
         const origin = req.headers.origin;
         const host = req.headers['x-forwarded-host'] ?? req.headers.host;
-        if (origin && new URL(origin).host !== host) throw new HttpError(403, 'Origin tidak diizinkan.');
+        let originHost: string | null = null;
+        try {
+          originHost = origin ? new URL(origin).host : null;
+        } catch {
+          originHost = ''; // mis. "Origin: null" → tolak
+        }
+        if (origin && originHost !== host) throw new HttpError(403, 'Origin tidak diizinkan.');
       }
       if (route.admin && !(await db.isValidSession(parseCookies(req)[SESSION_COOKIE])))
         throw new HttpError(401, 'Sesi admin berakhir. Silakan masuk lagi.');

@@ -120,7 +120,7 @@ export function App() {
           onSearchChange={setSearchQuery}
           onSearchSubmit={() => scrollTo('katalog-section')}
           cartCount={totalCartItems}
-          wishlistCount={wishlist.length}
+          wishlistCount={visibleProducts.filter((p) => wishlist.includes(p.id)).length}
           isAdminLoggedIn={isAdmin}
           onOpenCart={() => setIsCartOpen(true)}
           onOpenWishlist={() => setIsWishlistOpen(true)}
