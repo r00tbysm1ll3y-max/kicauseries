@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CageCategory, Product } from './types/shop';
 import { useStore } from './store/useStore';
 import { ShopeeHeader } from './components/ShopeeHeader';
@@ -15,6 +15,7 @@ import { AdminLoginModal } from './components/AdminLoginModal';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { ConfirmProvider } from './components/ui/ConfirmProvider';
 import { Toast } from './components/ui/Toast';
+import { productIdFromPath, productPath } from './lib/product';
 
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth' });
 
@@ -29,7 +30,8 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<CageCategory>('Semua');
   const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('all');
-  const [activeProduct, setActiveProduct] = useState<Product | null>(null);
+  // Produk yang dibuka mengikuti alamat /produk/<id>/<nama> (bisa dibagikan & dibuka langsung)
+  const [activeId, setActiveId] = useState<string | null>(() => productIdFromPath(window.location.pathname));
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [isWishlistOpen, setIsWishlistOpen] = useState(false);
 
@@ -37,13 +39,20 @@ export function App() {
   useEffect(() => {
     const wanted = viewMode === 'admin' ? '#admin' : '';
     if (window.location.hash !== wanted) {
-      history.replaceState(null, '', wanted || window.location.pathname + window.location.search);
+      history.replaceState(null, '', wanted ? '/#admin' : window.location.pathname + window.location.search);
     }
     if (store.loadState === 'ready' && viewMode === 'admin' && !isAdmin) {
       setViewMode('store');
       setIsLoginOpen(true);
     }
   }, [viewMode, isAdmin, store.loadState]);
+
+  // Tombol Kembali/Maju browser: buka/tutup produk sesuai alamat
+  useEffect(() => {
+    const onPop = () => setActiveId(productIdFromPath(window.location.pathname));
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   // Mengetik #admin di alamat browser langsung membuka Seller Centre
   useEffect(() => {
@@ -52,16 +61,50 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  useEffect(() => {
-    document.title =
-      viewMode === 'admin' ? `Seller Centre — ${settings.storeName}` : `${settings.storeName} — ${settings.tagline}`;
-  }, [viewMode, settings.storeName, settings.tagline]);
+
 
   const visibleProducts = useMemo(() => products.filter((p) => !p.isHidden), [products]);
   const flashSaleProducts = useMemo(() => visibleProducts.filter((p) => p.isFlashSale), [visibleProducts]);
 
   // Produk yang sedang dibuka di modal selalu mengikuti data terbaru (stok/ulasan)
-  const liveActiveProduct = activeProduct ? (products.find((p) => p.id === activeProduct.id) ?? null) : null;
+  const liveActiveProduct = activeId ? (visibleProducts.find((p) => p.id === activeId) ?? null) : null;
+
+  const openProduct = useCallback((p: Product) => {
+    const path = productPath(p);
+    if (window.location.pathname !== path) {
+      // Sudah di halaman produk (pindah ke produk terkait) → ganti alamat; dari katalog → tambah riwayat
+      if (productIdFromPath(window.location.pathname)) history.replaceState(history.state, '', path);
+      else history.pushState({ ksProduct: true }, '', path);
+    }
+    setActiveId(p.id);
+  }, []);
+
+  const closeProduct = useCallback(() => {
+    setActiveId(null);
+    if (!productIdFromPath(window.location.pathname)) return;
+    // Dibuka dari katalog → kembali di riwayat; dibuka dari link langsung → ganti ke beranda
+    if ((history.state as { ksProduct?: boolean } | null)?.ksProduct) history.back();
+    else history.replaceState(null, '', '/');
+  }, []);
+
+  // Link produk yang sudah tidak ada / diarsipkan
+  const missingProduct = store.loadState === 'ready' && activeId !== null && !liveActiveProduct;
+  const { showToast } = store;
+  useEffect(() => {
+    if (!missingProduct) return;
+    setActiveId(null);
+    history.replaceState(null, '', '/');
+    showToast('Produk tidak ditemukan atau sudah tidak dijual.', 'info');
+  }, [missingProduct, showToast]);
+
+  useEffect(() => {
+    document.title =
+      viewMode === 'admin'
+        ? `Seller Centre — ${settings.storeName}`
+        : liveActiveProduct
+          ? `${liveActiveProduct.name} — ${settings.storeName}`
+          : `${settings.storeName} — ${settings.tagline}`;
+  }, [viewMode, settings.storeName, settings.tagline, liveActiveProduct]);
 
   const totalCartItems = cart.reduce((s, i) => s + i.quantity, 0);
 
@@ -145,7 +188,7 @@ export function App() {
 
           <FlashSaleStrip
             products={flashSaleProducts}
-            onSelectProduct={setActiveProduct}
+            onSelectProduct={openProduct}
             onQuickAdd={(p) => store.addToCart(p)}
             onViewAll={() => {
               setCatalogFilter('flash');
@@ -171,7 +214,7 @@ export function App() {
               setCatalogFilter('all');
             }}
             onToggleWishlist={store.toggleWishlist}
-            onSelect={setActiveProduct}
+            onSelect={openProduct}
             onQuickAdd={(p) => store.addToCart(p)}
           />
         </main>
@@ -187,12 +230,12 @@ export function App() {
           isWishlisted={liveActiveProduct ? wishlist.includes(liveActiveProduct.id) : false}
           whatsapp={settings.whatsapp}
           onToggleWishlist={store.toggleWishlist}
-          onClose={() => setActiveProduct(null)}
-          onSelectProduct={setActiveProduct}
+          onClose={closeProduct}
+          onSelectProduct={openProduct}
           onAddToCart={(p, v, q) => store.addToCart(p, v, q)}
           onBuyNow={(p, v, q) => {
             if (store.addToCart(p, v, q, true)) {
-              setActiveProduct(null);
+              closeProduct();
               setIsCartOpen(true);
             }
           }}
@@ -212,7 +255,7 @@ export function App() {
           onRemove={store.toggleWishlist}
           onSelect={(p) => {
             setIsWishlistOpen(false);
-            setActiveProduct(p);
+            openProduct(p);
           }}
           onAddToCart={(p) => store.addToCart(p)}
         />

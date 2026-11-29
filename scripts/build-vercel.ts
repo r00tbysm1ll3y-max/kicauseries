@@ -46,6 +46,8 @@ await build({
 });
 
 writeFileSync(resolve(fnDir, 'package.json'), JSON.stringify({ type: 'module' }, null, 2));
+// index.html dipakai fungsi untuk merender halaman produk (pratinjau link WhatsApp/Facebook & Google)
+cpSync(resolve(root, 'dist/index.html'), resolve(fnDir, 'index.html'));
 writeFileSync(
   resolve(fnDir, '.vc-config.json'),
   JSON.stringify(
@@ -63,6 +65,10 @@ writeFileSync(
   )
 );
 
+/** Nama bot pratinjau link / mesin pencari (sama dengan BOT_UA di server/api.ts) */
+const BOT_UA_SOURCE =
+  'bot|crawl|spider|slurp|facebookexternalhit|facebookcatalog|whatsapp|telegram|twitter|discord|slack|linkedin|pinterest|embedly|vkshare|skypeuripreview|preview|line/|kakao|google-|bingpreview|applebot|yandex|baidu|duckduck';
+
 // 3) Rute: /api/* → fungsi, file statis apa adanya, sisanya → index.html (aplikasi satu halaman)
 const jubelioOn = Boolean(process.env.JUBELIO_EMAIL && process.env.JUBELIO_PASSWORD);
 const config = {
@@ -71,8 +77,17 @@ const config = {
     { src: '^/assets/(.*)$', headers: { 'cache-control': 'public, max-age=31536000, immutable' }, continue: true },
     { src: '^/products/(.*)$', headers: { 'cache-control': 'public, max-age=604800' }, continue: true },
     { src: '^/api/(.*)$', dest: '/api' },
-    // Foto dari Blob store private disajikan oleh fungsi API
+    // Foto/video dari Blob store private disajikan oleh fungsi API
     { src: '^/uploads/(.*)$', dest: '/api' },
+    // Halaman produk (judul, foto & harga untuk pratinjau link), sitemap & robots dirender fungsi API
+    { src: '^/produk/(.*)$', dest: '/api' },
+    { src: '^/(sitemap\\.xml|robots\\.txt)$', dest: '/api' },
+    // Beranda: hanya bot pratinjau link / mesin pencari yang lewat fungsi; pengunjung biasa dapat file statis
+    {
+      src: '^/(index\\.html)?$',
+      has: [{ type: 'header', key: 'user-agent', value: `(?i).*(${BOT_UA_SOURCE}).*` }],
+      dest: '/api',
+    },
     { handle: 'filesystem' },
     { src: '^/(.*)$', dest: '/index.html' },
   ],

@@ -5,7 +5,7 @@
  * Variabel lingkungan dibaca dari .env (lihat .env.example).
  */
 import { createServer } from 'node:http';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 import { createApi } from './api.ts';
 import { createRuntime, describeRuntime } from './runtime.ts';
@@ -21,6 +21,8 @@ const MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
   '.ico': 'image/x-icon',
   '.json': 'application/json',
   '.woff2': 'font/woff2',
@@ -39,7 +41,9 @@ runtime.then(
     process.exit(1);
   }
 );
-const api = createApi(runtime);
+// index.html dipakai untuk halaman produk dengan pratinjau link (WhatsApp/Facebook)
+const indexHtml = readFileSync(join(DIST, 'index.html'), 'utf8');
+const api = createApi(runtime, { indexHtml: () => indexHtml });
 
 const server = createServer((req, res) => {
   void api(req, res, () => {

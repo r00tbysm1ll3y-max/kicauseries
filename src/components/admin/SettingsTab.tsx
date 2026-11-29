@@ -5,6 +5,7 @@ import { downloadFile } from '../../lib/download';
 import type { Store } from '../../store/useStore';
 import { useConfirm } from '../ui/confirm-context';
 import { JubelioPanel } from './JubelioPanel';
+import { StoragePanel } from './StoragePanel';
 
 const Section: React.FC<{ icon: React.ElementType; title: string; desc?: string; children: React.ReactNode }> = ({ icon: Icon, title, desc, children }) => (
   <div className="ks-panel p-5">
@@ -183,7 +184,7 @@ export const SettingsTab: React.FC<{ store: Store }> = ({ store }) => {
           </form>
         </Section>
 
-        <Section icon={Database} title="Data & Backup" desc="Data tersimpan di server (file data/store.db). Backup rutin agar aman.">
+        <Section icon={Database} title="Data & Backup" desc="Produk, pesanan & pengaturan tersimpan di database server. Unduh backup rutin agar aman.">
           <div className="space-y-2">
             {legacy && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
@@ -249,6 +250,8 @@ export const SettingsTab: React.FC<{ store: Store }> = ({ store }) => {
             </button>
           </div>
         </Section>
+
+        <StoragePanel store={store} />
 
         <JubelioPanel store={store} />
       </div>

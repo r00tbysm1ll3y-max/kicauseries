@@ -16,8 +16,10 @@
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",
+    "@vercel/analytics": "2.0.1",
     "@vercel/blob": "^2.9.0",
     "lucide-react": "^1.83.0",
+    "mediabunny": "1.66.0",
     "postgres": "^3.4.9",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

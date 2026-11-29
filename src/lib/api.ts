@@ -59,6 +59,34 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 const enc = encodeURIComponent;
 
+/** Ringkasan isi penyimpanan foto & video */
+export type StorageStats =
+  | { kind: string; supported: false }
+  | { kind: string; supported: true; files: number; bytes: number; images: number; videos: number; unusedFiles: number; unusedBytes: number };
+
+export type VideoUploadInfo = { mode: 'blob'; access: 'public' | 'private'; maxBytes: number } | { mode: 'direct'; maxBytes: number };
+
+/** Kirim video mentah ke server (penyimpanan lokal) dengan progres */
+const putVideoDirect = (name: string, blob: Blob, onProgress: (p: number) => void): Promise<{ url: string }> =>
+  new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', `/api/admin/upload/video/direct?name=${enc(name)}`);
+    xhr.setRequestHeader('Content-Type', blob.type || 'application/octet-stream');
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      let data: { url?: string; error?: string } = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        /* abaikan */
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data.url) resolve({ url: data.url });
+      else reject(new ApiError(xhr.status, data.error ?? `Gagal mengunggah video (${xhr.status}).`));
+    };
+    xhr.onerror = () => reject(new ApiError(0, 'Koneksi terputus saat mengunggah video.'));
+    xhr.send(blob);
+  });
+
 export const api = {
   store: () => request<PublicStoreData>('GET', '/api/store'),
   placeOrder: (p: CheckoutPayload) => request<{ order: StoreOrder }>('POST', '/api/orders', p),
@@ -94,6 +122,12 @@ export const api = {
     jubelioPushOrder: (orderId: string) =>
       request<{ order: StoreOrder }>('POST', `/api/admin/integrations/jubelio/orders/${enc(orderId)}/push`, {}),
     upload: (dataUrl: string) => request<{ url: string }>('POST', '/api/admin/upload', { dataUrl }),
+    videoInfo: () => request<VideoUploadInfo>('GET', '/api/admin/upload/video/info'),
+    videoDone: (name: string) => request<{ url: string }>('POST', '/api/admin/upload/video/done', { name }),
+    videoDirect: putVideoDirect,
+    storage: () => request<StorageStats>('GET', '/api/admin/storage'),
+    discardFiles: (urls: string[]) => request<{ removed: number }>('POST', '/api/admin/storage/discard', { urls }),
+    storageCleanup: () => request<{ removed: number; freedBytes: number; stats: StorageStats }>('POST', '/api/admin/storage/cleanup', {}),
     backup: () => request<BackupData>('GET', '/api/admin/backup'),
     restore: (d: BackupData) => request<AdminStateData>('POST', '/api/admin/restore', d),
     reset: () => request<AdminStateData>('POST', '/api/admin/reset', {}),

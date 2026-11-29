@@ -1,10 +1,10 @@
-﻿import React, { useEffect, useRef, useState } from 'react';
-import { X, Save, Plus, Trash2, ImagePlus, Loader2, Link2 } from 'lucide-react';
+﻿import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { X, Save, Plus, Trash2 } from 'lucide-react';
 import { genId, soldLabelFor } from '../../lib/utils';
-import { resizeImageFile } from '../../lib/image';
 import { api } from '../../lib/api';
 import type { CageVisualConfig, Product, ProductVariant } from '../../types/shop';
-import { getVariantOptions, normalizeProduct } from '../../lib/product';
+import { getVariantOptions, normalizeProduct, productImages } from '../../lib/product';
+import { ProductMediaEditor } from './ProductMediaEditor';
 import { CATEGORIES } from '../../data/catalog';
 
 interface AdminProductModalProps {
@@ -72,14 +72,17 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({ isOpen, ed
   const [weight, setWeight] = useState('');
   const [soldCount, setSoldCount] = useState('0');
   const [badge, setBadge] = useState('');
-  const [imageUrl, setImageUrl] = useState('');
+  const [images, setImages] = useState<string[]>([]);
+  const [videoUrl, setVideoUrl] = useState('');
   const [tokopediaUrl, setTokopediaUrl] = useState('');
   const [isFlashSale, setIsFlashSale] = useState(false);
   const [isHidden, setIsHidden] = useState(false);
   const [uploading, setUploading] = useState(false);
-  const [uploadError, setUploadError] = useState('');
-  const [showUrlInput, setShowUrlInput] = useState(false);
-  const fileRef = useRef<HTMLInputElement>(null);
+  /** File yang diunggah selama form ini terbuka — dihapus lagi bila form dibatalkan */
+  const uploadedRef = useRef<string[]>([]);
+  const onUploaded = useCallback((url: string) => {
+    uploadedRef.current.push(url);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -98,12 +101,13 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({ isOpen, ed
     setWeight(p?.weightGram ? String(p.weightGram) : '');
     setSoldCount(p ? String(p.soldCount) : '0');
     setBadge(p?.badge ?? '');
-    setImageUrl(p?.imageUrl ?? '');
+    setImages(p ? productImages(p) : []);
+    setVideoUrl(p?.videoUrl ?? '');
+    uploadedRef.current = [];
+    setUploading(false);
     setTokopediaUrl(p?.tokopediaUrl ?? '');
     setIsFlashSale(Boolean(p?.isFlashSale));
     setIsHidden(Boolean(p?.isHidden));
-    setUploadError('');
-    setShowUrlInput(false);
   }, [isOpen, editingProduct]);
 
   if (!isOpen) return null;
@@ -116,20 +120,14 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({ isOpen, ed
       ? namedRows.reduce((s, r) => s + (Number(r.stock) || 0), 0)
       : null;
 
-  const handleFile = async (file: File | undefined) => {
-    if (!file) return;
-    setUploading(true);
-    setUploadError('');
-    try {
-      const dataUrl = await resizeImageFile(file);
-      const { url } = await api.admin.upload(dataUrl);
-      setImageUrl(url);
-    } catch (e) {
-      setUploadError(e instanceof Error ? e.message : 'Gagal mengunggah foto.');
-    } finally {
-      setUploading(false);
-      if (fileRef.current) fileRef.current.value = '';
-    }
+  /** Tutup tanpa menyimpan: foto/video yang baru diunggah dihapus lagi dari penyimpanan */
+  const handleCancel = () => {
+    if (uploading) return; // tunggu upload foto/video selesai
+    const keep = new Set(editingProduct ? [...productImages(editingProduct), editingProduct.videoUrl].filter(Boolean) : []);
+    const discard = uploadedRef.current.filter((u) => !keep.has(u));
+    uploadedRef.current = [];
+    if (discard.length) void api.admin.discardFiles(discard).catch(() => undefined);
+    onClose();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -177,18 +175,25 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({ isOpen, ed
       source: editingProduct?.source ?? 'manual',
       description: description.trim(),
       specs: specs.map((s) => ({ label: s.label.trim(), value: s.value.trim() })).filter((s) => s.label && s.value),
-      imageUrl: imageUrl.trim() || undefined,
+      imageUrl: images[0] || undefined,
+      images: images.slice(1),
+      videoUrl: videoUrl || undefined,
       tokopediaUrl: tokopediaUrl.trim() || undefined,
       visual: editingProduct?.visual ?? FALLBACK_VISUAL,
       reviews: editingProduct?.reviews ?? [],
     };
 
     onSave(normalizeProduct(payload));
+    // File yang diunggah lalu dibuang lagi sebelum disimpan → hapus dari penyimpanan
+    const kept = new Set([...images, videoUrl]);
+    const discard = uploadedRef.current.filter((u) => !kept.has(u));
+    uploadedRef.current = [];
+    if (discard.length) void api.admin.discardFiles(discard).catch(() => undefined);
     onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm sm:p-5" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm sm:p-5" onClick={handleCancel}>
       <div
         role="dialog"
         aria-modal="true"
@@ -206,7 +211,7 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({ isOpen, ed
           <button
             type="button"
             aria-label="Tutup"
-            onClick={onClose}
+            onClick={handleCancel}
             className="rounded-full p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 cursor-pointer"
           >
             <X className="h-5 w-5" />
@@ -214,79 +219,16 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({ isOpen, ed
         </div>
 
         <form onSubmit={handleSubmit} className="grid grid-cols-1 gap-5 p-5 lg:grid-cols-12">
-          {/* Foto */}
-          <div className="space-y-2 lg:col-span-4">
-            <Label>Foto Produk</Label>
-            <div
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                void handleFile(e.dataTransfer.files?.[0]);
-              }}
-              className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-2xl border-2 border-dashed border-zinc-300 bg-zinc-50"
-            >
-              {imageUrl ? (
-                <>
-                  <img src={imageUrl} alt="Foto produk" className="h-full w-full object-cover" />
-                  <div className="absolute bottom-2 right-2 flex gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => fileRef.current?.click()}
-                      className="rounded-lg bg-white/95 px-2.5 py-1.5 text-[11px] font-bold text-zinc-700 shadow hover:bg-white cursor-pointer"
-                    >
-                      Ganti
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setImageUrl('')}
-                      className="rounded-lg bg-white/95 px-2.5 py-1.5 text-[11px] font-bold text-red-600 shadow hover:bg-white cursor-pointer"
-                    >
-                      Hapus
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => fileRef.current?.click()}
-                  className="flex h-full w-full flex-col items-center justify-center gap-2 text-zinc-500 hover:bg-zinc-100 cursor-pointer"
-                >
-                  <ImagePlus className="h-9 w-9 text-zinc-400" />
-                  <span className="text-xs font-bold">Pilih / seret foto ke sini</span>
-                  <span className="text-[10px] text-zinc-400">JPG, PNG, WEBP</span>
-                </button>
-              )}
-              {uploading && (
-                <div className="absolute inset-0 flex items-center justify-center bg-white/80">
-                  <Loader2 className="h-7 w-7 animate-spin text-[#DC2626]" />
-                </div>
-              )}
-            </div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              className="hidden"
-              onChange={(e) => void handleFile(e.target.files?.[0])}
+          {/* Foto & video */}
+          <div className="lg:col-span-4">
+            <ProductMediaEditor
+              images={images}
+              onImagesChange={setImages}
+              videoUrl={videoUrl}
+              onVideoChange={setVideoUrl}
+              onBusyChange={setUploading}
+              onUploaded={onUploaded}
             />
-            {uploadError && <p className="text-[11px] font-semibold text-red-600">{uploadError}</p>}
-            {showUrlInput ? (
-              <input
-                value={imageUrl}
-                onChange={(e) => setImageUrl(e.target.value)}
-                placeholder="https://… atau /products/…"
-                aria-label="Link foto"
-                className="ks-input py-1.5 text-xs"
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowUrlInput(true)}
-                className="inline-flex items-center gap-1 text-[11px] font-semibold text-zinc-500 hover:text-[#DC2626] cursor-pointer"
-              >
-                <Link2 className="h-3 w-3" /> atau tempel link foto
-              </button>
-            )}
           </div>
 
           {/* Data produk */}
@@ -556,7 +498,7 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({ isOpen, ed
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={handleCancel}
                   className="rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-semibold text-zinc-700 hover:bg-zinc-100 cursor-pointer"
                 >
                   Batal

@@ -11,6 +11,18 @@ const isPaid = (o: StoreOrder) => COMMITTED_STATUSES.includes(o.status);
 
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 
+/** "2026-11" */
+const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+const previousMonth = (key: string) => {
+  const [y, m] = key.split('-').map(Number);
+  return monthKey(new Date(y, m - 2, 1));
+};
+/** "2026-11" → "November 2026" */
+const monthLabel = (key: string) => {
+  const [y, m] = key.split('-').map(Number);
+  return new Date(y, m - 1, 1).toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+};
+
 const compact = (n: number) =>
   n >= 1_000_000 ? `${(n / 1_000_000).toLocaleString('id-ID', { maximumFractionDigits: 1 })}jt` : n >= 1000 ? `${Math.round(n / 1000)}rb` : String(n);
 
@@ -20,10 +32,25 @@ export const OverviewTab: React.FC<{ store: Store; onNavigate: (t: AdminTab) => 
   const [hover, setHover] = useState<number | null>(null);
 
   const paidOrders = useMemo(() => orders.filter(isPaid), [orders]);
-  const revenue = paidOrders.reduce((s, o) => s + o.total, 0);
+
+  // Rekap per bulan: "Bulan ini" (mulai dari nol tiap tanggal 1), bulan-bulan sebelumnya, atau semua
+  const [period, setPeriod] = useState<string>(() => monthKey(new Date()));
+  const months = useMemo(() => {
+    const keys = new Set([monthKey(new Date())]);
+    for (const o of paidOrders) if (o.createdAtTs) keys.add(monthKey(new Date(o.createdAtTs)));
+    return [...keys].sort().reverse();
+  }, [paidOrders]);
+  const inPeriod = (o: StoreOrder, key: string) => key === 'all' || (o.createdAtTs !== undefined && monthKey(new Date(o.createdAtTs)) === key);
+  const periodOrders = useMemo(() => paidOrders.filter((o) => inPeriod(o, period)), [paidOrders, period]);
+  const revenue = periodOrders.reduce((s, o) => s + o.total, 0);
+  const prevKey = period === 'all' ? null : previousMonth(period);
+  const prevRevenue = prevKey ? paidOrders.filter((o) => inPeriod(o, prevKey)).reduce((s, o) => s + o.total, 0) : 0;
+  const growth = prevKey && prevRevenue > 0 ? Math.round(((revenue - prevRevenue) / prevRevenue) * 100) : null;
+  const periodLabel = period === 'all' ? 'semua waktu' : monthLabel(period);
+
   const waiting = orders.filter((o) => o.status === 'Menunggu Konfirmasi');
   const toPack = orders.filter((o) => o.status === 'Diproses');
-  const aov = paidOrders.length ? revenue / paidOrders.length : 0;
+  const aov = periodOrders.length ? revenue / periodOrders.length : 0;
   const lowStock = products.filter((p) => p.stock <= settings.lowStockThreshold).sort((a, b) => a.stock - b.stock);
 
   const series = useMemo(() => {
@@ -50,7 +77,7 @@ export const OverviewTab: React.FC<{ store: Store; onNavigate: (t: AdminTab) => 
 
   const topProducts = useMemo(() => {
     const map = new Map<string, { name: string; qty: number; revenue: number; productId?: string }>();
-    for (const o of paidOrders)
+    for (const o of periodOrders)
       for (const i of o.items) {
         const key = i.productId ?? i.name;
         const cur = map.get(key) ?? { name: i.name, qty: 0, revenue: 0, productId: i.productId };
@@ -59,13 +86,25 @@ export const OverviewTab: React.FC<{ store: Store; onNavigate: (t: AdminTab) => 
         map.set(key, cur);
       }
     return [...map.values()].sort((a, b) => b.revenue - a.revenue).slice(0, 5);
-  }, [paidOrders]);
+  }, [periodOrders]);
 
   const kpis = [
-    { label: 'Omzet (pesanan jadi)', value: formatRupiah(revenue), icon: Wallet, tone: 'bg-emerald-50 text-emerald-600' },
-    { label: 'Pesanan jadi', value: String(paidOrders.length), icon: ShoppingBag, tone: 'bg-sky-50 text-sky-600' },
+    {
+      label: 'Omzet (pesanan jadi)',
+      value: formatRupiah(revenue),
+      icon: Wallet,
+      tone: 'bg-emerald-50 text-emerald-600',
+      sub:
+        growth === null
+          ? prevKey
+            ? `${monthLabel(prevKey)}: ${formatRupiah(prevRevenue)}`
+            : undefined
+          : `${growth >= 0 ? '▲' : '▼'} ${Math.abs(growth)}% dari ${monthLabel(prevKey!)}`,
+      subTone: growth === null ? 'text-zinc-400' : growth >= 0 ? 'text-emerald-600' : 'text-red-600',
+    },
+    { label: 'Pesanan jadi', value: String(periodOrders.length), icon: ShoppingBag, tone: 'bg-sky-50 text-sky-600' },
     { label: 'Rata-rata per pesanan', value: formatRupiah(aov), icon: TrendingUp, tone: 'bg-[#FEF2F2] text-[#DC2626]' },
-    { label: 'Total produk', value: String(products.length), icon: Package, tone: 'bg-zinc-100 text-zinc-700' },
+    { label: 'Total produk', value: String(products.length), icon: Package, tone: 'bg-zinc-100 text-zinc-700', sub: 'tidak tergantung periode' },
   ];
 
   // Sumbu Y: 4 garis bantu
@@ -101,6 +140,35 @@ export const OverviewTab: React.FC<{ store: Store; onNavigate: (t: AdminTab) => 
         </div>
       )}
 
+      {/* Periode rekap */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-display text-sm font-extrabold text-[#141414]">
+          Rekap <span className="text-[#DC2626]">{periodLabel}</span>
+        </h3>
+        <div className="flex items-center gap-1.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setPeriod(monthKey(new Date()))}
+            className={`rounded-lg px-3 py-1.5 font-semibold cursor-pointer ${period === monthKey(new Date()) ? 'bg-[#141414] text-white' : 'bg-white text-zinc-600 ring-1 ring-zinc-200 hover:bg-zinc-50'}`}
+          >
+            Bulan ini
+          </button>
+          <select
+            value={period}
+            onChange={(e) => setPeriod(e.target.value)}
+            aria-label="Pilih periode rekap"
+            className="rounded-lg bg-white px-2 py-1.5 font-semibold text-zinc-700 ring-1 ring-zinc-200 cursor-pointer"
+          >
+            {months.map((m) => (
+              <option key={m} value={m}>
+                {monthLabel(m)}
+              </option>
+            ))}
+            <option value="all">Semua waktu</option>
+          </select>
+        </div>
+      </div>
+
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {kpis.map((k) => (
           <div key={k.label} className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
@@ -111,6 +179,7 @@ export const OverviewTab: React.FC<{ store: Store; onNavigate: (t: AdminTab) => 
               </span>
             </div>
             <div className="mt-2 truncate font-display text-xl font-extrabold text-[#141414] sm:text-2xl">{k.value}</div>
+            {k.sub && <div className={`mt-0.5 truncate text-[11px] font-semibold ${k.subTone ?? 'text-zinc-400'}`}>{k.sub}</div>}
           </div>
         ))}
       </div>
@@ -194,7 +263,9 @@ export const OverviewTab: React.FC<{ store: Store; onNavigate: (t: AdminTab) => 
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="ks-panel p-5">
-          <h3 className="font-display text-sm font-extrabold text-[#141414]">Produk Terlaris (dari pesanan)</h3>
+          <h3 className="font-display text-sm font-extrabold text-[#141414]">
+            Produk Terlaris <span className="font-normal text-zinc-400">· {periodLabel}</span>
+          </h3>
           <div className="mt-3 space-y-2.5">
             {topProducts.length === 0 && <p className="text-xs text-zinc-400">Belum ada data penjualan.</p>}
             {topProducts.map((t, i) => (

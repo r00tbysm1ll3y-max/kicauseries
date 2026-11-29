@@ -63,6 +63,13 @@ export function findBlobStoreId(env: NodeJS.ProcessEnv = process.env): { name: s
   return name ? { name, storeId: env[name]!.trim() } : null;
 }
 
+/** Kunci publik webhook Blob (BLOB_WEBHOOK_PUBLIC_KEY / <AWALAN>_WEBHOOK_PUBLIC_KEY) untuk upload langsung dari browser */
+export function findBlobWebhookKey(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  if (env.BLOB_WEBHOOK_PUBLIC_KEY?.trim()) return env.BLOB_WEBHOOK_PUBLIC_KEY.trim();
+  const name = Object.keys(env).find((k) => /(^|_)WEBHOOK_PUBLIC_KEY$/.test(k) && env[k]?.trim());
+  return name ? env[name]!.trim() : undefined;
+}
+
 /** Konfigurasi Blob yang tersedia (token diutamakan, lalu Store ID + OIDC) */
 export function findBlobAuth(env: NodeJS.ProcessEnv = process.env): { name: string; auth: BlobAuth } | null {
   const t = findBlobToken(env);
@@ -89,7 +96,7 @@ export async function createRuntime(): Promise<Runtime> {
   const supaUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, '');
   const supaKey = (process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY)?.trim();
   const files: FileStorage = blob
-    ? new VercelBlobFileStorage(blob.auth, process.env.BLOB_ACCESS)
+    ? new VercelBlobFileStorage(blob.auth, process.env.BLOB_ACCESS, findBlobWebhookKey())
     : supaUrl && supaKey
       ? new SupabaseFileStorage(supaUrl, supaKey, process.env.SUPABASE_BUCKET?.trim() || 'produk')
       : process.env.VERCEL

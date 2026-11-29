@@ -55,6 +55,10 @@ export interface Product {
   weightGram?: number;
   /** Foto produk (mis. /products/123.jpg). Kosong → pakai ilustrasi sangkar */
   imageUrl?: string;
+  /** Foto tambahan (maks. 8), tampil sebagai galeri di halaman produk */
+  images?: string[];
+  /** Video produk (disimpan di penyimpanan web sendiri) */
+  videoUrl?: string;
   /** Link produk yang sama di Tokopedia */
   tokopediaUrl?: string;
   isPreorder?: boolean;

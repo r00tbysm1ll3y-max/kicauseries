@@ -17,9 +17,11 @@ import {
   type StoreSettings,
   type Voucher,
 } from '../src/types/shop.ts';
-import { normalizeProduct, variantPrice, variantSku } from '../src/lib/product.ts';
+import { normalizeProduct, productIdFromPath, productMedia, variantPrice, variantSku } from '../src/lib/product.ts';
 import type { Store } from './store/store.ts';
 import type { Runtime } from './runtime.ts';
+import { fileNameFromUrl, isVideoName, MAX_VIDEO_BYTES, SAFE_NAME } from './files.ts';
+import { renderHomePage, renderProductPage, renderRobots, renderSitemap, siteOrigin } from './pages.ts';
 import {
   getJubelioStatus,
   importJubelioSample,
@@ -54,6 +56,29 @@ const send = (res: ServerResponse, status: number, body: unknown, headers: Recor
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
   res.end(JSON.stringify(body));
 };
+
+/** Baca isi permintaan mentah (biner), mis. video untuk penyimpanan lokal */
+const readRaw = (req: IncomingMessage, limit: number): Promise<Buffer> =>
+  new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > limit) {
+        reject(new HttpError(413, `File terlalu besar (maks. ${Math.round(limit / 1024 / 1024)} MB).`));
+        req.destroy();
+      } else chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+
+/** Video MP4 (kotak "ftyp") atau WebM (EBML) */
+const isVideoBuffer = (b: Buffer) => b.subarray(4, 8).toString() === 'ftyp' || (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3);
+
+/** Bot pratinjau link / mesin pencari (tidak menjalankan JavaScript, butuh tag meta di HTML) */
+const BOT_UA =
+  /bot|crawl|spider|slurp|facebookexternalhit|facebookcatalog|whatsapp|telegram|twitter|discord|slack|linkedin|pinterest|embedly|vkshare|skypeuripreview|preview|line\/|kakao|google-|bingpreview|applebot|yandex|baidu|duckduck/i;
 
 const readBody = (req: IncomingMessage): Promise<unknown> =>
   new Promise((resolve, reject) => {
@@ -372,7 +397,15 @@ interface Route {
  * Buat handler API. Menerima Runtime (atau Promise-nya, agar server bisa langsung menerima
  * permintaan sementara database disiapkan).
  */
-export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<Runtime>)) {
+export interface ApiOptions {
+  /**
+   * Isi index.html hasil build (untuk halaman produk dengan pratinjau link).
+   * Tidak diisi (mis. saat development dengan Vite) → halaman produk dilayani Vite seperti biasa.
+   */
+  indexHtml?: () => string | null;
+}
+
+export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<Runtime>), options: ApiOptions = {}) {
   const load = typeof runtime === 'function' ? runtime : () => Promise.resolve(runtime);
   let db!: Store;
   let files!: Runtime['files'];
@@ -394,6 +427,59 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
   const routes: Route[] = [];
   const on = (method: string, path: string, handler: Handler, admin = false) =>
     routes.push({ method, pattern: new RegExp('^' + path.replace(/:\w+/g, '([^/]+)') + '$'), admin, handler });
+
+  /* ── file foto/video yang tidak dipakai lagi → dihapus dari penyimpanan ── */
+
+  /** Nama file milik penyimpanan kita yang masih dipakai produk mana pun */
+  const usedFileNames = async () =>
+    new Set((await db.listProducts()).flatMap(productMedia).map(fileNameFromUrl).filter((n): n is string => Boolean(n)));
+
+  /**
+   * Hapus file dari penyimpanan bila sudah tidak dipakai produk mana pun
+   * (foto yang sama bisa dipakai produk hasil "Duplikat", jadi dicek dulu).
+   * Kegagalan hanya dicatat di log — tidak menggagalkan penyimpanan data.
+   */
+  const removeUnusedMedia = async (urls: string[]) => {
+    const names = [...new Set(urls.map(fileNameFromUrl).filter((n): n is string => Boolean(n)))];
+    if (!names.length || !files.delete) return 0;
+    const used = await usedFileNames();
+    let removed = 0;
+    for (const n of names) {
+      if (used.has(n)) continue;
+      try {
+        await files.delete(n);
+        removed++;
+      } catch (e) {
+        console.error('[api] gagal menghapus file', n, e);
+      }
+    }
+    return removed;
+  };
+
+  /** URL media lama yang tidak ada lagi di versi baru */
+  const droppedMedia = (before: Product[] | Product | undefined | null, after: Product[] | Product | undefined | null) => {
+    const list = (x: Product[] | Product | undefined | null) => (Array.isArray(x) ? x : x ? [x] : []).flatMap(productMedia);
+    const now = new Set(list(after));
+    return list(before).filter((u) => !now.has(u));
+  };
+
+  /** Ringkasan isi penyimpanan untuk Seller Centre */
+  const storageStats = async () => {
+    if (!files.list) return { kind: files.kind, supported: false as const };
+    const [all, used] = await Promise.all([files.list(), usedFileNames()]);
+    const unused = all.filter((f) => !used.has(f.name));
+    const sum = (xs: typeof all) => xs.reduce((s, f) => s + f.size, 0);
+    return {
+      kind: files.kind,
+      supported: true as const,
+      files: all.length,
+      bytes: sum(all),
+      images: all.filter((f) => !isVideoName(f.name)).length,
+      videos: all.filter((f) => isVideoName(f.name)).length,
+      unusedFiles: unused.length,
+      unusedBytes: sum(unused),
+    };
+  };
 
   /* ── publik ── */
   on('GET', '/api/store', () => publicData(db));
@@ -478,7 +564,10 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
     int(p.price, 0, 1_000_000_000, 'Harga');
     int(p.stock, 0, 1_000_000, 'Stok');
     await assertUniqueSkus(db, p);
+    const before = await db.getProduct(p.id);
     await db.putProduct(p);
+    // Foto/video yang diganti atau dihapus dari produk → hapus juga dari penyimpanan
+    await removeUnusedMedia(droppedMedia(before, p));
     return { product: await db.getProduct(p.id) };
   }, true);
 
@@ -492,12 +581,47 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
     const updated = normalizeProduct({ ...p, ...patch });
     if (patch.sku !== undefined || patch.variantOptions !== undefined) await assertUniqueSkus(db, updated);
     await db.putProduct(updated);
+    await removeUnusedMedia(droppedMedia(p, updated));
     return { product: updated };
   }, true);
 
   on('DELETE', '/api/admin/products/:id', async ({ params }) => {
-    await db.deleteProduct(decodeURIComponent(params[0]));
-    return { ok: true };
+    const id = decodeURIComponent(params[0]);
+    const before = await db.getProduct(id);
+    await db.deleteProduct(id);
+    // Produk dihapus → foto & videonya ikut dihapus dari penyimpanan
+    const removedFiles = await removeUnusedMedia(productMedia(before));
+    return { ok: true, removedFiles };
+  }, true);
+
+  /* ── penyimpanan foto & video ── */
+  on('GET', '/api/admin/storage', () => storageStats(), true);
+
+  // Form produk dibatalkan → foto/video yang sempat diunggah dihapus (hanya bila tidak dipakai produk mana pun)
+  on('POST', '/api/admin/storage/discard', async ({ body }) => {
+    const { urls } = (await body()) as { urls?: unknown };
+    if (!Array.isArray(urls)) throw new HttpError(400, 'Daftar file tidak valid.');
+    return { removed: await removeUnusedMedia(urls.filter((u): u is string => typeof u === 'string').slice(0, 50)) };
+  }, true);
+
+  on('POST', '/api/admin/storage/cleanup', async () => {
+    if (!files.list || !files.delete) throw new HttpError(400, 'Penyimpanan ini tidak mendukung pembersihan otomatis.');
+    const [all, used] = await Promise.all([files.list(), usedFileNames()]);
+    // File yang baru diunggah (mis. form produk masih terbuka) tidak ikut dihapus
+    const cutoff = Date.now() - 3600_000;
+    const unused = all.filter((f) => !used.has(f.name) && f.uploadedAt < cutoff);
+    let removed = 0;
+    let freed = 0;
+    for (const f of unused) {
+      try {
+        await files.delete(f.name);
+        removed++;
+        freed += f.size;
+      } catch (e) {
+        console.error('[api] gagal menghapus file', f.name, e);
+      }
+    }
+    return { removed, freedBytes: freed, stats: await storageStats() };
   }, true);
 
   on('DELETE', '/api/admin/products/:id/reviews/:rid', async ({ params }) => {
@@ -656,6 +780,44 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
     }
   }, true);
 
+  /* ── unggah video produk ──
+   * Video terlalu besar untuk lewat server Vercel (maks. 4,5 MB per permintaan), jadi:
+   * - Vercel Blob → browser mengunggah langsung ke Blob memakai URL bertanda tangan
+   * - penyimpanan lokal (dev / VPS) → browser mengirim file mentah ke server
+   */
+  on('GET', '/api/admin/upload/video/info', async () => {
+    if (files.presignedUpload && files.accessMode) return { mode: 'blob' as const, access: await files.accessMode(), maxBytes: MAX_VIDEO_BYTES };
+    if (files.kind === 'local' && files.list) return { mode: 'direct' as const, maxBytes: MAX_VIDEO_BYTES };
+    throw new HttpError(400, 'Penyimpanan ini belum mendukung video. Gunakan Vercel Blob.');
+  }, true);
+
+  on('POST', '/api/admin/upload/video/presign', async ({ req, body }) => {
+    if (!files.presignedUpload) throw new HttpError(400, 'Upload langsung hanya untuk Vercel Blob.');
+    try {
+      return await files.presignedUpload(await body(), req);
+    } catch (e) {
+      console.error('[api] presign video gagal', e);
+      throw new HttpError(502, `Gagal menyiapkan upload video: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }, true);
+
+  on('POST', '/api/admin/upload/video/done', async ({ body }) => {
+    const { name } = (await body()) as { name?: string };
+    if (!name || !SAFE_NAME.test(name) || !isVideoName(name)) throw new HttpError(400, 'Nama file video tidak valid.');
+    const url = files.urlFor ? await files.urlFor(name) : null;
+    if (!url) throw new HttpError(404, 'Video belum tersimpan. Coba unggah ulang.');
+    return { url };
+  }, true);
+
+  on('PUT', '/api/admin/upload/video/direct', async ({ req, url }) => {
+    if (files.kind !== 'local' || !files.list) throw new HttpError(400, 'Upload langsung ke server hanya untuk penyimpanan lokal.');
+    const name = url.searchParams.get('name') ?? '';
+    if (!SAFE_NAME.test(name) || !isVideoName(name)) throw new HttpError(400, 'Nama file video tidak valid.');
+    const buf = await readRaw(req, MAX_VIDEO_BYTES);
+    if (!isVideoBuffer(buf)) throw new HttpError(400, 'File bukan video MP4/WebM yang valid.');
+    return { url: await files.save(name, buf, name.endsWith('.webm') ? 'video/webm' : 'video/mp4') };
+  }, true);
+
   /* ── pengaturan & data ── */
   on('PUT', '/api/admin/settings', async ({ body }) => {
     const s = (await body()) as StoreSettings;
@@ -693,36 +855,140 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
   }, true);
 
   /** Handler Node: (req, res, next) — dipakai Vite dev server, server produksi, dan fungsi Vercel */
+  /** Kirim halaman HTML */
+  const sendHtml = (req: IncomingMessage, res: ServerResponse, status: number, html: string, cache: string) => {
+    res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': cache });
+    res.end(req.method === 'HEAD' ? undefined : html);
+  };
+
+  /** Halaman yang dirender server: /produk/…, beranda untuk bot, sitemap & robots. true = sudah dilayani. */
+  const servePage = async (req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> => {
+    const origin = siteOrigin(req);
+    if (url.pathname === '/robots.txt') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600, s-maxage=86400' });
+      res.end(req.method === 'HEAD' ? undefined : renderRobots(origin));
+      return true;
+    }
+    if (url.pathname === '/sitemap.xml') {
+      const xml = renderSitemap(await db.listProducts(), origin);
+      res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=600, s-maxage=3600' });
+      res.end(req.method === 'HEAD' ? undefined : xml);
+      return true;
+    }
+    const html = options.indexHtml?.();
+    if (!html) return false; // development: halaman dilayani Vite
+    const settings = await db.getSettings();
+    if (url.pathname === '/' || url.pathname === '/index.html') {
+      if (!BOT_UA.test(String(req.headers['user-agent'] ?? ''))) return false;
+      sendHtml(req, res, 200, renderHomePage(html, settings, origin), 'public, max-age=0, s-maxage=600');
+      return true;
+    }
+    const id = productIdFromPath(url.pathname);
+    if (id === null) return false;
+    const p = await db.getProduct(id);
+    if (!p || p.isHidden) {
+      // Aplikasi tetap dimuat (menampilkan "produk tidak ditemukan"), tapi tidak diindeks mesin pencari
+      const page = renderHomePage(html, settings, origin).replace('</head>', '    <meta name="robots" content="noindex" />\n  </head>');
+      sendHtml(req, res, 404, page, 'public, max-age=0, s-maxage=60');
+      return true;
+    }
+    // Disimpan sebentar di CDN; perubahan harga/foto muncul paling lambat ~5 menit
+    sendHtml(req, res, 200, renderProductPage(html, p, settings, origin), 'public, max-age=0, s-maxage=300, stale-while-revalidate=86400');
+    return true;
+  };
+
+  /** Foto & video hasil unggahan: /uploads/<nama-file> (penyimpanan lokal & Blob private) */
+  const serveUpload = async (req: IncomingMessage, res: ServerResponse, name: string) => {
+    if (!SAFE_NAME.test(name)) return send(res, 404, { error: 'File tidak ditemukan.' });
+    // Video di Blob private → alihkan ke URL bertanda tangan (bisa di-seek, dilayani CDN Blob)
+    if (isVideoName(name) && files.redirectUrl) {
+      const target = await files.redirectUrl(name).catch((e) => {
+        console.error('[api] gagal membuat link video', e);
+        return null;
+      });
+      if (!target) return send(res, 404, { error: 'Video tidak ditemukan.' });
+      res.writeHead(302, { Location: target, 'Cache-Control': 'public, max-age=3600, s-maxage=3600' });
+      return res.end();
+    }
+    // Permintaan sebagian (Range) — dibutuhkan pemutar video, terutama Safari/iPhone
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range ?? ''));
+    const range = m && (m[1] || m[2]) ? { start: m[1] ? Number(m[1]) : 0, end: m[2] ? Number(m[2]) : undefined } : undefined;
+    const file = await files.open?.(name, range).catch(() => null);
+    if (!file) return send(res, 404, { error: 'File tidak ditemukan.' });
+    const headers: Record<string, string> = {
+      'Content-Type': file.contentType,
+      // s-maxage: disimpan di CDN Vercel sehingga Blob tidak dibaca ulang tiap kali foto ditampilkan
+      'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    if (file.size !== undefined) headers['Accept-Ranges'] = 'bytes';
+    if (file.range && file.size !== undefined) {
+      headers['Content-Range'] = `bytes ${file.range.start}-${file.range.end}/${file.size}`;
+      headers['Content-Length'] = String(file.range.end - file.range.start + 1);
+      res.writeHead(206, headers);
+    } else {
+      if (file.size !== undefined) headers['Content-Length'] = String(file.size);
+      res.writeHead(200, headers);
+    }
+    if (req.method === 'HEAD') {
+      file.stream.destroy();
+      return res.end();
+    }
+    // Bila unduhan dari Blob putus di tengah jalan, tutup respons tanpa menjatuhkan server
+    file.stream.on('error', (err) => {
+      console.error('[api] gagal membaca file', err);
+      res.destroy();
+    });
+    file.stream.pipe(res);
+  };
+
   return async (req: IncomingMessage, res: ServerResponse, next?: () => void) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const isApi = url.pathname.startsWith('/api/');
-    const isUpload = req.method === 'GET' && url.pathname.startsWith('/uploads/');
-    if (!isApi && !isUpload) return next ? next() : send(res, 404, { error: 'Not found' });
+    const isRead = req.method === 'GET' || req.method === 'HEAD';
+    const isUpload = isRead && url.pathname.startsWith('/uploads/');
+    const isPage =
+      isRead &&
+      (url.pathname === '/robots.txt' ||
+        url.pathname === '/sitemap.xml' ||
+        url.pathname.startsWith('/produk/') ||
+        ((url.pathname === '/' || url.pathname === '/index.html') && BOT_UA.test(String(req.headers['user-agent'] ?? ''))));
+    if (!isApi && !isUpload && !isPage) return next ? next() : send(res, 404, { error: 'Not found' });
+    // Development tanpa index.html hasil build: halaman produk dilayani Vite (aplikasi React)
+    if (isPage && !options.indexHtml && url.pathname !== '/robots.txt' && url.pathname !== '/sitemap.xml' && next) return next();
 
     try {
       await ensureReady();
     } catch (e) {
       console.error('[api] gagal menyiapkan database', e);
+      if (isPage && next) return next(); // halaman tetap bisa dibuka (tanpa pratinjau)
       return send(res, 503, { error: `Server sedang tidak bisa terhubung ke database. ${dbErrorHint(e)}` });
     }
 
-    // Foto hasil unggahan admin (hanya untuk penyimpanan lokal): /uploads/<nama-file>
     if (isUpload) {
-      const local = await files.open?.(url.pathname.slice("/uploads/".length)).catch(() => null);
-      if (!local) return send(res, 404, { error: 'Foto tidak ditemukan.' });
-      res.writeHead(200, {
-        'Content-Type': local.contentType,
-        // s-maxage: disimpan di CDN Vercel sehingga Blob tidak dibaca ulang tiap kali foto ditampilkan
-        'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
-        'X-Content-Type-Options': 'nosniff',
-      });
-      // Bila unduhan dari Blob putus di tengah jalan, tutup respons tanpa menjatuhkan server
-      local.stream.on('error', (err) => {
-        console.error('[api] gagal membaca foto', err);
-        res.destroy();
-      });
-      local.stream.pipe(res);
-      return;
+      try {
+        let name = url.pathname.slice('/uploads/'.length);
+        try {
+          name = decodeURIComponent(name);
+        } catch {
+          /* nama tidak valid → 404 */
+        }
+        return await serveUpload(req, res, name);
+      } catch (e) {
+        console.error('[api] gagal menyajikan file', e);
+        return res.headersSent ? res.destroy() : send(res, 500, { error: 'Gagal membaca file.' });
+      }
+    }
+
+    if (isPage) {
+      try {
+        if (await servePage(req, res, url)) return;
+      } catch (e) {
+        console.error('[api] gagal merender halaman', e);
+        const html = options.indexHtml?.();
+        if (html && !res.headersSent) return sendHtml(req, res, 200, html, 'no-store');
+      }
+      return next ? next() : send(res, 404, { error: 'Not found' });
     }
 
     const route = routes.find((r) => r.method === req.method && r.pattern.test(url.pathname));

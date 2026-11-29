@@ -21,7 +21,8 @@ import type { Product, ProductReview } from '../types/shop';
 import { formatRupiah } from '../data/catalog';
 import { waLink } from '../lib/utils';
 import { ProductImage } from './ProductImage';
-import { variantPrice, variantSku, variantStock } from '../lib/product';
+import { ProductGallery } from './ProductGallery';
+import { productPath, variantPrice, variantSku, variantStock } from '../lib/product';
 
 interface ProductModalProps {
   product: Product | null;
@@ -104,7 +105,18 @@ export const ProductModal: React.FC<ProductModalProps> = ({
     }
   };
 
-  const shareText = `Lihat produk ini di Kicau Series Store:\n${product.name}\nHarga: ${formatRupiah(curPrice)}\n${window.location.origin}`;
+  const shareUrl = window.location.origin + productPath(product);
+  const shareText = `Lihat produk ini di Kicau Series Store:\n${product.name}\nHarga: ${formatRupiah(curPrice)}\n${shareUrl}`;
+  /** HP: menu bagikan bawaan (WA, FB, IG…); laptop: buka WhatsApp */
+  const share = async (e: React.MouseEvent) => {
+    if (!navigator.share) return; // biarkan link WhatsApp terbuka
+    e.preventDefault();
+    try {
+      await navigator.share({ title: product.name, text: `${product.name} — ${formatRupiah(curPrice)}`, url: shareUrl });
+    } catch {
+      /* dibatalkan pengguna */
+    }
+  };
   const askText = `Halo Admin, saya mau tanya produk:\n*${product.name}*\nVarian: ${activeVariant}${curSku ? ` (SKU ${curSku})` : ''}\nApakah ready? Terima kasih.`;
 
   const submitReview = async (e: React.FormEvent) => {
@@ -155,9 +167,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
                 -{product.discountPercent}%
               </span>
             ) : null}
-            <div className="aspect-square w-full max-w-[340px] overflow-hidden rounded-2xl bg-white shadow-sm">
-              <ProductImage imageUrl={product.imageUrl} alt={product.name} />
-            </div>
+            <ProductGallery key={product.id} product={product} />
             <div className="mt-5 flex flex-wrap justify-center gap-2 text-[11px] text-gray-600">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-gray-100 bg-white px-3 py-1.5 shadow-sm">
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
@@ -181,6 +191,7 @@ export const ProductModal: React.FC<ProductModalProps> = ({
               </button>
               <a
                 href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
+                onClick={share}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3 py-2 text-xs font-semibold text-gray-600 hover:border-gray-300"

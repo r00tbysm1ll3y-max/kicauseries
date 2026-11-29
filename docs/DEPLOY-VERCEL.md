@@ -49,3 +49,21 @@ Seller Centre lokal → Pengaturan → **Unduh backup**, lalu di web online → 
 - Fungsi API diset di region Singapura (`sin1`) agar dekat dengan database. Ubah lewat `VERCEL_FUNCTION_REGION` bila perlu.
 - Jubelio: lihat [INTEGRASI-JUBELIO.md](INTEGRASI-JUBELIO.md). Di Vercel, sinkron berkala memakai Vercel Cron
   (`CRON_SECRET` wajib; paket Hobby maks. sekali sehari).
+
+## Foto, video & penyimpanan
+
+- Foto yang diunggah admin **dikompres otomatis di browser** (maks. 1600 px, WebP) — foto HP 2–5 MB biasanya jadi 200–400 KB.
+- Video produk (maks. 3 menit) **dikompres otomatis** ke MP4 720p (H.264) lalu diunggah **langsung dari browser ke Vercel Blob**
+  (tidak lewat server, jadi tidak kena batas 4,5 MB). Butuh Chrome/Edge/Safari versi baru.
+- Saat produk dihapus, atau foto/videonya diganti/dihapus, file di Blob **ikut terhapus otomatis**
+  (kecuali masih dipakai produk lain, mis. hasil "Duplikat"). Form produk yang dibatalkan juga membuang file yang sempat diunggah.
+- Seller Centre → Pengaturan → **Penyimpanan Foto & Video**: lihat pemakaian & bersihkan file yang tidak dipakai.
+- Foto katalog bawaan (106 produk awal, folder `public/products/`) ikut di dalam website, tidak memakai kuota Blob.
+
+## Link produk, Google & statistik
+
+- Tiap produk punya link sendiri: `https://<domain>/produk/<id>/<nama-produk>` — saat dibagikan di WhatsApp/Facebook
+  muncul foto, nama & harga.
+- `https://<domain>/sitemap.xml` & `/robots.txt` dibuat otomatis. Daftarkan domain di
+  [Google Search Console](https://search.google.com/search-console) lalu kirim sitemap tersebut.
+- Statistik pengunjung: Vercel → project → **Analytics** → Enable (gratis untuk paket Hobby). Kunjungan Seller Centre tidak dihitung.
