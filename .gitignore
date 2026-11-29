@@ -23,8 +23,8 @@ dist-ssr
 *.sln
 *.sw?
 
-# Database toko (jangan di-commit / jangan dihapus)
-data/
+# Database toko (jangan di-commit / jangan dihapus) — hanya folder data/ di root, BUKAN src/data/
+/data/
 
 # Rahasia (akses Jubelio, password)
 .env
@@ -33,4 +33,4 @@ data/
 .vercel
 
 # Cadangan kode lama (lokal saja)
-_backup_src_sebelum_perombakan/
+/_backup_src_sebelum_perombakan/
