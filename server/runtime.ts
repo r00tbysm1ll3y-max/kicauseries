@@ -28,7 +28,12 @@ export function findDatabaseUrl(env: NodeJS.ProcessEnv = process.env): { name: s
   const keys = Object.keys(env).filter((k) => /(^|_)(DATABASE_URL|POSTGRES_URL)(_UNPOOLED|_NON_POOLING)?$/.test(k) && isPg(env[k]));
   const pooled = keys.find((k) => !/_UNPOOLED$|_NON_POOLING$/.test(k));
   const name = pooled ?? keys[0];
-  return name ? { name, url: env[name]!.trim() } : null;
+  if (name) return { name, url: env[name]!.trim() };
+  // Awalan bebas dari integrasi Neon, mis. STORAGE_URL: variabel *_URL apa pun yang berisi alamat Postgres
+  const anyUrl = Object.keys(env)
+    .filter((k) => /_URL(_UNPOOLED|_NON_POOLING)?$/.test(k) && isPg(env[k]))
+    .sort((a, b) => Number(/_UNPOOLED$|_NON_POOLING$/.test(a)) - Number(/_UNPOOLED$|_NON_POOLING$/.test(b)));
+  return anyUrl[0] ? { name: anyUrl[0], url: env[anyUrl[0]]!.trim() } : null;
 }
 
 /** Cari token Vercel Blob (BLOB_READ_WRITE_TOKEN, atau <AWALAN>_READ_WRITE_TOKEN) */
