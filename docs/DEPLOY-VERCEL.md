@@ -5,7 +5,7 @@ Web ini berjalan di Vercel dengan:
 | Kebutuhan | Layanan | Environment variable |
 |---|---|---|
 | Database (produk, pesanan, akun admin) | **Postgres** — disarankan **Neon** dari Vercel Marketplace (gratis) | `DATABASE_URL` |
-| Foto produk yang diunggah admin / dari Jubelio | **Vercel Blob** | `BLOB_READ_WRITE_TOKEN` |
+| Foto produk yang diunggah admin / dari Jubelio | **Vercel Blob** | `<AWALAN>_STORE_ID` (+ OIDC otomatis) atau `BLOB_READ_WRITE_TOKEN` |
 
 > Vercel Blob hanya untuk file. Database tetap butuh Postgres — Blob tidak bisa menggantikannya.
 
@@ -16,7 +16,8 @@ Web ini berjalan di Vercel dengan:
 2. **Database (Neon):** Project → **Storage** → Create Database → **Neon** → Connect to project
    (region **Singapore** bila ada). Vercel otomatis mengisi `DATABASE_URL`.
 3. **Foto (Blob):** Project → **Storage** → Create → **Blob** → Connect to project.
-   Vercel otomatis mengisi `BLOB_READ_WRITE_TOKEN`. Pastikan store bersifat **Public**.
+   Vercel otomatis mengisi `<AWALAN>_STORE_ID` (atau `BLOB_READ_WRITE_TOKEN`) — keduanya dikenali.
+   Store **Public** maupun **Private** sama-sama didukung (foto private disajikan lewat `/uploads/...`).
 4. **Akun admin awal:** Settings → Environment Variables → tambahkan
    `ADMIN_USERNAME` dan `ADMIN_PASSWORD` (password baru, min. 8 karakter). Centang **Production**.
 5. **Redeploy:** Deployments → deployment terbaru → ⋯ → **Redeploy**

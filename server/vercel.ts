@@ -5,16 +5,19 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createApi } from './api.ts';
-import { createRuntime, findBlobToken, findDatabaseUrl } from './runtime.ts';
+import { runWithRequestContext } from './request-context.ts';
+import { createRuntime, findBlobAuth, findDatabaseUrl } from './runtime.ts';
 
 const db = findDatabaseUrl();
-const blob = findBlobToken();
+const blob = findBlobAuth();
 console.log(
-  `[vercel] database: ${db ? db.name : 'BELUM ADA (isi DATABASE_URL / hubungkan Neon)'} · foto: ${blob ? `Vercel Blob (${blob.name})` : 'tidak ada token Blob'}`
+  `[vercel] database: ${db ? db.name : 'BELUM ADA (isi DATABASE_URL / hubungkan Neon)'} · foto: ${blob ? `Vercel Blob (${blob.name})` : 'Blob belum terhubung'}`
 );
 
 const api = createApi(() => createRuntime());
 
 export default function handler(req: IncomingMessage, res: ServerResponse) {
-  return api(req, res);
+  // Token OIDC Vercel (untuk Blob yang di-connect tanpa BLOB_READ_WRITE_TOKEN)
+  const h = req.headers['x-vercel-oidc-token'];
+  return runWithRequestContext({ oidcToken: Array.isArray(h) ? h[0] : h }, () => api(req, res));
 }

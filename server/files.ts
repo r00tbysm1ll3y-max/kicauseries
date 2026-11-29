@@ -45,26 +45,39 @@ export class LocalFileStorage implements FileStorage {
 }
 
 /**
- * Vercel Blob. Token dibaca dari BLOB_READ_WRITE_TOKEN (otomatis terisi bila Blob store
- * di-connect ke project). Foto disimpan di folder "produk/".
+ * Cara masuk ke Vercel Blob:
+ * - token   → BLOB_READ_WRITE_TOKEN (cara lama)
+ * - storeId → <AWALAN>_STORE_ID + token OIDC Vercel per permintaan (cara baru saat Blob di-connect ke project)
+ */
+export type BlobAuth = { token: string } | { storeId: string; oidcToken: () => string | undefined };
+
+/**
+ * Vercel Blob. Foto disimpan di folder "produk/".
  * - Store PUBLIC  → URL langsung dari Blob (paling cepat)
  * - Store PRIVATE → disimpan privat, disajikan lewat /uploads/<nama> oleh server web
  * Jenis store dideteksi otomatis (atau dipaksa lewat BLOB_ACCESS=public|private).
  */
 export class VercelBlobFileStorage implements FileStorage {
   readonly kind = 'vercel-blob' as const;
-  private readonly token: string;
+  private readonly auth: BlobAuth;
   private access: 'public' | 'private' | null;
-  constructor(token: string, access?: string) {
-    this.token = token;
+  constructor(auth: BlobAuth | string, access?: string) {
+    this.auth = typeof auth === 'string' ? { token: auth } : auth;
     this.access = access === 'public' || access === 'private' ? access : null;
+  }
+
+  /** Opsi kredensial untuk SDK Blob */
+  private creds(): { token: string } | { storeId: string; oidcToken?: string } {
+    if ('token' in this.auth) return { token: this.auth.token };
+    const oidcToken = this.auth.oidcToken();
+    return oidcToken ? { storeId: this.auth.storeId, oidcToken } : { storeId: this.auth.storeId };
   }
 
   async save(name: string, data: Buffer, contentType: string) {
     if (!SAFE_NAME.test(name)) throw new Error('Nama file tidak valid.');
     const { put } = await import('@vercel/blob');
     // nama file sudah unik → tanpa akhiran acak
-    const opts = { token: this.token, contentType, addRandomSuffix: false, cacheControlMaxAge: 31536000 };
+    const opts = { ...this.creds(), contentType, addRandomSuffix: false, cacheControlMaxAge: 31536000 };
     if (this.access !== 'private') {
       try {
         const blob = await put(`produk/${name}`, data, { ...opts, access: 'public' });
@@ -89,9 +102,24 @@ export class VercelBlobFileStorage implements FileStorage {
   async open(name: string) {
     if (!SAFE_NAME.test(name)) return null;
     const { get } = await import('@vercel/blob');
-    const r = await get(`produk/${name}`, { access: 'private', token: this.token });
+    const r = await get(`produk/${name}`, { access: 'private', ...this.creds() });
     if (!r || r.statusCode !== 200) return null;
     return { stream: Readable.fromWeb(r.stream as unknown as WebReadableStream), contentType: r.blob.contentType };
+  }
+}
+
+/** Dipakai di Vercel bila belum ada Blob: disk Vercel hanya-baca, jadi beri pesan jelas */
+export class UnavailableFileStorage implements FileStorage {
+  readonly kind = 'local' as const;
+  private readonly reason: string;
+  constructor(reason: string) {
+    this.reason = reason;
+  }
+  async save(): Promise<string> {
+    throw new Error(this.reason);
+  }
+  async open() {
+    return null;
   }
 }
 

@@ -1,6 +1,14 @@
 import { dirname, resolve } from 'node:path';
 import { Store } from './store/store.ts';
-import { LocalFileStorage, SupabaseFileStorage, VercelBlobFileStorage, type FileStorage } from './files.ts';
+import {
+  LocalFileStorage,
+  SupabaseFileStorage,
+  UnavailableFileStorage,
+  VercelBlobFileStorage,
+  type BlobAuth,
+  type FileStorage,
+} from './files.ts';
+import { currentOidcToken } from './request-context.ts';
 import type { Driver } from './store/driver.ts';
 
 /**
@@ -43,6 +51,25 @@ export function findBlobToken(env: NodeJS.ProcessEnv = process.env): { name: str
   const name = Object.keys(env).find((k) => /(^|_)READ_WRITE_TOKEN$/.test(k) && ok(env[k]));
   return name ? { name, token: env[name]!.trim() } : null;
 }
+
+/**
+ * Cari ID Blob store (BLOB_STORE_ID, atau <AWALAN>_STORE_ID). Blob yang di-connect ke project
+ * dengan cara baru hanya memberi ID store; aksesnya memakai token OIDC Vercel per permintaan.
+ */
+export function findBlobStoreId(env: NodeJS.ProcessEnv = process.env): { name: string; storeId: string } | null {
+  const ok = (v?: string) => Boolean(v && /^(store_)?[A-Za-z0-9]{6,}$/.test(v.trim()));
+  if (ok(env.BLOB_STORE_ID)) return { name: 'BLOB_STORE_ID', storeId: env.BLOB_STORE_ID!.trim() };
+  const name = Object.keys(env).find((k) => /(^|_)STORE_ID$/.test(k) && ok(env[k]));
+  return name ? { name, storeId: env[name]!.trim() } : null;
+}
+
+/** Konfigurasi Blob yang tersedia (token diutamakan, lalu Store ID + OIDC) */
+export function findBlobAuth(env: NodeJS.ProcessEnv = process.env): { name: string; auth: BlobAuth } | null {
+  const t = findBlobToken(env);
+  if (t) return { name: t.name, auth: { token: t.token } };
+  const s = findBlobStoreId(env);
+  return s ? { name: `${s.name} + OIDC`, auth: { storeId: s.storeId, oidcToken: currentOidcToken } } : null;
+}
 export const UPLOAD_DIR = resolve(dirname(DB_PATH), 'uploads');
 
 export async function createRuntime(): Promise<Runtime> {
@@ -58,14 +85,18 @@ export async function createRuntime(): Promise<Runtime> {
   const store = new Store(driver);
   await store.init();
 
-  const blobToken = findBlobToken()?.token;
+  const blob = findBlobAuth();
   const supaUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, '');
   const supaKey = (process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY)?.trim();
-  const files: FileStorage = blobToken
-    ? new VercelBlobFileStorage(blobToken, process.env.BLOB_ACCESS)
+  const files: FileStorage = blob
+    ? new VercelBlobFileStorage(blob.auth, process.env.BLOB_ACCESS)
     : supaUrl && supaKey
       ? new SupabaseFileStorage(supaUrl, supaKey, process.env.SUPABASE_BUCKET?.trim() || 'produk')
-      : new LocalFileStorage(UPLOAD_DIR);
+      : process.env.VERCEL
+        ? new UnavailableFileStorage(
+            'Penyimpanan foto belum terhubung. Di Vercel: Storage → Blob → Connect to Project, lalu Redeploy.'
+          )
+        : new LocalFileStorage(UPLOAD_DIR);
 
   return { store, files };
 }

@@ -556,8 +556,14 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
     const buf = Buffer.from(m[2], 'base64');
     if (buf.length > 4 * 1024 * 1024) throw new HttpError(413, 'Ukuran foto maksimal 4 MB.');
     if (!type.magic(buf)) throw new HttpError(400, 'File bukan foto yang valid.');
-    const url = await files.save(`${genId('img')}.${type.ext}`.toLowerCase(), buf, m[1]);
-    return { url };
+    try {
+      const url = await files.save(`${genId('img')}.${type.ext}`.toLowerCase(), buf, m[1]);
+      return { url };
+    } catch (e) {
+      // Pesan asli ditampilkan ke admin supaya masalah penyimpanan mudah dikenali
+      console.error('[api] upload foto gagal', e);
+      throw new HttpError(502, `Gagal menyimpan foto: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }, true);
 
   /* ── pengaturan & data ── */
