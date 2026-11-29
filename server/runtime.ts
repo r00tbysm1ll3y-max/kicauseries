@@ -16,14 +16,36 @@ export interface Runtime {
 }
 
 export const DB_PATH = resolve(process.env.DB_PATH ?? 'data/store.db');
+
+/**
+ * Cari connection string Postgres. Integrasi Vercel (Neon/Supabase) kadang memberi nama lain
+ * (POSTGRES_URL) atau awalan khusus (mis. KICAUSERIES_DATABASE_URL), jadi semuanya dikenali.
+ * Versi "pooled" diutamakan; versi UNPOOLED / NON_POOLING hanya dipakai bila tidak ada yang lain.
+ */
+export function findDatabaseUrl(env: NodeJS.ProcessEnv = process.env): { name: string; url: string } | null {
+  const isPg = (v?: string) => Boolean(v && /^postgres(ql)?:\/\//i.test(v.trim()));
+  for (const name of ['DATABASE_URL', 'POSTGRES_URL']) if (isPg(env[name])) return { name, url: env[name]!.trim() };
+  const keys = Object.keys(env).filter((k) => /(^|_)(DATABASE_URL|POSTGRES_URL)(_UNPOOLED|_NON_POOLING)?$/.test(k) && isPg(env[k]));
+  const pooled = keys.find((k) => !/_UNPOOLED$|_NON_POOLING$/.test(k));
+  const name = pooled ?? keys[0];
+  return name ? { name, url: env[name]!.trim() } : null;
+}
+
+/** Cari token Vercel Blob (BLOB_READ_WRITE_TOKEN, atau <AWALAN>_READ_WRITE_TOKEN) */
+export function findBlobToken(env: NodeJS.ProcessEnv = process.env): { name: string; token: string } | null {
+  const ok = (v?: string) => Boolean(v && v.trim().startsWith('vercel_blob_rw_'));
+  if (ok(env.BLOB_READ_WRITE_TOKEN)) return { name: 'BLOB_READ_WRITE_TOKEN', token: env.BLOB_READ_WRITE_TOKEN!.trim() };
+  const name = Object.keys(env).find((k) => /(^|_)READ_WRITE_TOKEN$/.test(k) && ok(env[k]));
+  return name ? { name, token: env[name]!.trim() } : null;
+}
 export const UPLOAD_DIR = resolve(dirname(DB_PATH), 'uploads');
 
 export async function createRuntime(): Promise<Runtime> {
-  const dbUrl = process.env.DATABASE_URL?.trim();
+  const db = findDatabaseUrl();
   let driver: Driver;
-  if (dbUrl) {
+  if (db) {
     const { PostgresDriver } = await import('./store/postgres.ts');
-    driver = PostgresDriver.connect(dbUrl);
+    driver = PostgresDriver.connect(db.url);
   } else {
     const { SqliteDriver } = await import('./store/sqlite.ts');
     driver = new SqliteDriver(DB_PATH);
@@ -31,7 +53,7 @@ export async function createRuntime(): Promise<Runtime> {
   const store = new Store(driver);
   await store.init();
 
-  const blobToken = process.env.BLOB_READ_WRITE_TOKEN?.trim();
+  const blobToken = findBlobToken()?.token;
   const supaUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, '');
   const supaKey = (process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY)?.trim();
   const files: FileStorage = blobToken
@@ -45,6 +67,6 @@ export async function createRuntime(): Promise<Runtime> {
 
 /** Ringkasan untuk log saat server start */
 export const describeRuntime = (rt: Runtime) =>
-  `database: ${rt.store.kind === 'postgres' ? 'Postgres (DATABASE_URL)' : `SQLite ${DB_PATH}`} · foto: ${
+  `database: ${rt.store.kind === 'postgres' ? `Postgres (${findDatabaseUrl()?.name})` : `SQLite ${DB_PATH}`} · foto: ${
     rt.files.kind === 'vercel-blob' ? 'Vercel Blob' : rt.files.kind === 'supabase' ? 'Supabase Storage' : UPLOAD_DIR
   }`;

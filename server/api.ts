@@ -265,7 +265,8 @@ const dbErrorHint = (e: unknown): string => {
   const err = e as { code?: string; message?: string };
   const code = String(err?.code ?? '');
   const msg = String(err?.message ?? '');
-  if (msg.includes('DATABASE_URL belum diisi')) return 'DATABASE_URL belum diisi di Environment Variables (lalu Redeploy).';
+  if (msg.includes('DATABASE_URL belum diisi'))
+    return 'Belum ada database: hubungkan Neon di Vercel → Storage (atau isi DATABASE_URL), lalu Redeploy.';
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return 'Alamat database tidak ditemukan — periksa host di DATABASE_URL.';
   if (code === 'ECONNREFUSED' || code === 'ETIMEDOUT' || code === 'CONNECT_TIMEOUT')
     return 'Database tidak bisa dihubungi — periksa host/port di DATABASE_URL.';
