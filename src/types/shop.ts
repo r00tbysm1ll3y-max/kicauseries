@@ -250,6 +250,19 @@ export interface CheckoutPayload {
   items: CheckoutItemPayload[];
 }
 
+/** Pesanan (custom) yang dicatat manual oleh admin setelah deal di WhatsApp */
+export interface ManualOrderPayload {
+  buyerName: string;
+  buyerPhone: string;
+  buyerAddress?: string;
+  items: { name: string; detail?: string; quantity: number; price: number }[];
+  shippingCost?: number;
+  paymentMethod?: string;
+  /** Status awal: sudah deal → Diproses; masih tanya-tanya → Menunggu Konfirmasi */
+  status?: 'Menunggu Konfirmasi' | 'Diproses';
+  adminNote?: string;
+}
+
 /** Perubahan pesanan dari Seller Centre */
 export interface OrderPatch {
   status?: OrderStatus;

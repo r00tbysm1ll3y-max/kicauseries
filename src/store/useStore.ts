@@ -6,6 +6,7 @@ import type {
   BuyerProfile,
   CartItem,
   CheckoutPayload,
+  ManualOrderPayload,
   OrderPatch,
   OrderStatus,
   Product,
@@ -327,6 +328,19 @@ export function useStore() {
   const patchOrder = (orderId: string, patch: Omit<OrderPatch, 'status'>, success?: string) =>
     run(async () => applyOrderResult(await api.admin.patchOrder(orderId, patch)), success);
 
+  /** Catat pesanan custom dari WhatsApp. Melempar error agar form bisa menampilkannya. */
+  const createManualOrder = async (payload: ManualOrderPayload) => {
+    try {
+      const { order } = await api.admin.createOrder(payload);
+      setOrders((prev) => [order, ...prev.filter((o) => o.id !== order.id)]);
+      showToast(`Pesanan ${order.id} dicatat.`);
+      return order;
+    } catch (e) {
+      handleAuthError(e);
+      throw e;
+    }
+  };
+
   const deleteOrder = (orderId: string) => {
     setOrders((prev) => prev.filter((o) => o.id !== orderId));
     return run(() => api.admin.deleteOrder(orderId), `Pesanan ${orderId} dihapus.`);
@@ -445,6 +459,7 @@ export function useStore() {
     updateOrderStatus,
     patchOrder,
     deleteOrder,
+    createManualOrder,
     saveVoucher,
     toggleVoucher,
     deleteVoucher,

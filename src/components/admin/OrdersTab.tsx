@@ -4,6 +4,7 @@ import {
   Download,
   FileText,
   MessageCircle,
+  Plus,
   Printer,
   Search,
   StickyNote,
@@ -19,6 +20,7 @@ import type { Store } from '../../store/useStore';
 import { useConfirm } from '../ui/confirm-context';
 import { OrderStatusTimeline, StatusBadge } from '../OrderStatusTimeline';
 import { printInvoice, printShippingLabels } from './invoice';
+import { ManualOrderModal } from './ManualOrderModal';
 
 const COURIERS = ['JNE', 'J&T Cargo', 'Indah Cargo', 'SiCepat', 'Pos Indonesia', 'Lion Parcel', 'Ambil di Toko'];
 
@@ -55,7 +57,9 @@ const OrderCard: React.FC<{ order: StoreOrder; store: Store }> = ({ order, store
     if (next.to === 'Diproses') {
       const ok = await confirm({
         title: `Proses ${order.id}?`,
-        message: 'Tandai pesanan ini sudah deal (stok ada & pembeli sudah bayar / setuju COD). Stok produk akan dipotong otomatis.',
+        message: order.items.every((i) => i.isCustom)
+          ? 'Tandai pesanan custom ini sudah deal dan mulai dikerjakan.'
+          : 'Tandai pesanan ini sudah deal (stok ada & pembeli sudah bayar / setuju COD). Stok produk akan dipotong otomatis.',
         confirmLabel: 'Ya, proses',
       });
       if (!ok) return;
@@ -75,7 +79,9 @@ const OrderCard: React.FC<{ order: StoreOrder; store: Store }> = ({ order, store
     if (s === 'Dibatalkan') {
       const ok = await confirm({
         title: `Batalkan ${order.id}?`,
-        message: order.stockDeducted
+        message: order.items.every((i) => i.isCustom)
+          ? 'Pesanan custom tidak memakai stok katalog, jadi stok tidak berubah.'
+          : order.stockDeducted
           ? 'Stok produk dalam pesanan ini akan dikembalikan otomatis.'
           : 'Pesanan ini belum memotong stok, jadi stok tidak berubah.',
         confirmLabel: 'Batalkan pesanan',
@@ -356,6 +362,7 @@ export const OrdersTab: React.FC<{ store: Store; customOnly: boolean }> = ({ sto
   const { orders, settings } = store;
   const [status, setStatus] = useState<'Semua' | OrderStatus>('Semua');
   const [search, setSearch] = useState('');
+  const [manualOpen, setManualOpen] = useState(false);
 
   const base = useMemo(
     () => (customOnly ? orders.filter((o) => o.items.some((i) => i.isCustom)) : orders),
@@ -424,7 +431,21 @@ export const OrdersTab: React.FC<{ store: Store; customOnly: boolean }> = ({ sto
           >
             <Download className="h-3.5 w-3.5" /> CSV
           </button>
+          {customOnly && (
+            <button
+              type="button"
+              onClick={() => setManualOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#DC2626] px-3 py-2 text-xs font-bold text-white shadow-sm hover:bg-[#B91C1C] cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" /> Catat Pesanan Custom
+            </button>
+          )}
         </div>
+        {customOnly && (
+          <p className="text-[11px] text-zinc-500">
+            Pesanan custom masuk lewat WhatsApp. Setelah deal, catat di sini supaya progresnya terpantau sampai selesai.
+          </p>
+        )}
         <div className="flex gap-1.5 overflow-x-auto text-xs">
           {(['Semua', ...ORDER_STATUSES] as const).map((st) => {
             const n = st === 'Semua' ? base.length : base.filter((o) => o.status === st).length;
@@ -446,11 +467,22 @@ export const OrdersTab: React.FC<{ store: Store; customOnly: boolean }> = ({ sto
 
       {visible.length === 0 ? (
         <div className="ks-panel p-12 text-center text-xs text-zinc-500">
-          {customOnly ? 'Belum ada pesanan custom pada filter ini.' : 'Belum ada pesanan pada filter ini.'}
+          {customOnly ? (
+            <>
+              Belum ada pesanan custom pada filter ini.
+              <br />
+              <button type="button" onClick={() => setManualOpen(true)} className="mt-2 font-semibold text-[#DC2626] hover:underline cursor-pointer">
+                + Catat pesanan custom dari WhatsApp
+              </button>
+            </>
+          ) : (
+            'Belum ada pesanan pada filter ini.'
+          )}
         </div>
       ) : (
         visible.map((o) => <OrderCard key={o.id} order={o} store={store} />)
       )}
+      {manualOpen && <ManualOrderModal store={store} onClose={() => setManualOpen(false)} />}
     </div>
   );
 };

@@ -7,6 +7,7 @@ import {
   type AdminStateData,
   type BackupData,
   type CheckoutPayload,
+  type ManualOrderPayload,
   type OrderItem,
   type OrderPatch,
   type Product,
@@ -195,11 +196,74 @@ const adminData = async (db: Store): Promise<AdminStateData> => {
 
 /* ───────────── checkout ───────────── */
 
+/** Nomor pesanan unik, mis. KS-482913 */
+const newOrderId = async (db: Store) => {
+  let id = '';
+  do id = 'KS-' + Math.floor(100000 + Math.random() * 900000);
+  while (await db.getOrder(id));
+  return id;
+};
+
+const checkPhone = (raw: unknown) => {
+  const phone = str(raw, 20, 'No. WhatsApp');
+  if (!/^[0-9+\-\s]{9,20}$/.test(phone) || phone.replace(/\D/g, '').length < 9) throw new HttpError(400, 'Nomor WhatsApp tidak valid.');
+  return phone;
+};
+
+/**
+ * Pesanan custom yang dicatat admin sendiri setelah deal di WhatsApp.
+ * Item custom tidak memakai stok produk, jadi tidak ada stok yang dipotong.
+ */
+const createManualOrder = async (store: Store, body: Partial<ManualOrderPayload>): Promise<StoreOrder> => {
+  const buyerName = str(body.buyerName, 80, 'Nama pembeli');
+  const buyerPhone = checkPhone(body.buyerPhone);
+  const buyerAddress = str(body.buyerAddress, 400, 'Alamat', false) || '-';
+  if (!Array.isArray(body.items) || body.items.length === 0) throw new HttpError(400, 'Isi minimal satu barang.');
+  if (body.items.length > 20) throw new HttpError(400, 'Maksimal 20 barang per pesanan.');
+  const items: OrderItem[] = body.items.map((raw, n) => ({
+    name: str(raw?.name, 200, `Nama barang #${n + 1}`),
+    variant: 'Custom',
+    customNotes: str(raw?.detail, 1000, `Detail barang #${n + 1}`, false) || undefined,
+    quantity: int(raw?.quantity, 1, 99, `Jumlah barang #${n + 1}`),
+    price: int(raw?.price, 0, 1_000_000_000, `Harga barang #${n + 1}`),
+    isCustom: true,
+  }));
+  const shippingCost = body.shippingCost === undefined || body.shippingCost === null ? 0 : int(body.shippingCost, 0, 100_000_000, 'Ongkir');
+  const status = body.status === 'Menunggu Konfirmasi' ? 'Menunggu Konfirmasi' : 'Diproses';
+  const subtotal = items.reduce((s, i) => s + i.price * i.quantity, 0);
+  const at = nowLabel();
+
+  return store.tx(async (db) => {
+    const order: StoreOrder = {
+      id: await newOrderId(db),
+      createdAt: at,
+      createdAtTs: Date.now(),
+      buyerName,
+      buyerPhone,
+      buyerAddress,
+      paymentMethod: str(body.paymentMethod, 40, 'Pembayaran', false) || 'Belum ditentukan',
+      subtotal,
+      shippingCost,
+      discount: 0,
+      total: subtotal + shippingCost,
+      status,
+      // Barang custom tidak memakai stok katalog
+      stockDeducted: COMMITTED_STATUSES.includes(status),
+      adminNote: str(body.adminNote, 1000, 'Catatan', false) || undefined,
+      history: [
+        { status: 'Menunggu Konfirmasi', at, note: 'Dicatat manual oleh admin (deal via WhatsApp)' },
+        ...(status === 'Diproses' ? [{ status: 'Diproses' as const, at, note: 'Pesanan custom mulai dikerjakan' }] : []),
+      ],
+      items,
+    };
+    await db.putOrder(order);
+    return order;
+  });
+};
+
 const placeOrder = async (store: Store, body: Partial<CheckoutPayload>): Promise<StoreOrder> => {
   const buyerName = str(body.buyerName, 80, 'Nama penerima');
-  const buyerPhone = str(body.buyerPhone, 20, 'No. WhatsApp');
-  if (!/^[0-9+\-\s]{9,20}$/.test(buyerPhone) || buyerPhone.replace(/\D/g, '').length < 9)
-    throw new HttpError(400, 'Nomor WhatsApp tidak valid.');
+  const buyerPhone = checkPhone(body.buyerPhone);
   const buyerAddress = str(body.buyerAddress, 400, 'Alamat');
   const buyerNote = str(body.buyerNote, 200, 'Catatan', false) || undefined;
   if (!Array.isArray(body.items) || body.items.length === 0) throw new HttpError(400, 'Keranjang kosong.');
@@ -252,10 +316,7 @@ const placeOrder = async (store: Store, body: Partial<CheckoutPayload>): Promise
       }
     }
 
-    let id = '';
-    do id = 'KS-' + Math.floor(100000 + Math.random() * 900000);
-    while (await db.getOrder(id));
-
+    const id = await newOrderId(db);
     const at = nowLabel();
     const order: StoreOrder = {
       id,
@@ -508,6 +569,11 @@ export function createApi(runtime: Runtime | Promise<Runtime> | (() => Promise<R
       } else void push;
     }
     return result;
+  }, true);
+
+  on('POST', '/api/admin/orders', async ({ body }) => {
+    const order = await createManualOrder(db, (await body()) as Partial<ManualOrderPayload>);
+    return { order };
   }, true);
 
   on('DELETE', '/api/admin/orders/:id', async ({ params }) => {

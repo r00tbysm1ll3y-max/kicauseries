@@ -2,6 +2,7 @@ import type {
   AdminStateData,
   BackupData,
   CheckoutPayload,
+  ManualOrderPayload,
   OrderPatch,
   Product,
   ProductReview,
@@ -81,6 +82,7 @@ export const api = {
     patchOrder: (id: string, patch: OrderPatch) =>
       request<{ order: StoreOrder; products: Product[] }>('PATCH', `/api/admin/orders/${enc(id)}`, patch),
     deleteOrder: (id: string) => request('DELETE', `/api/admin/orders/${enc(id)}`),
+    createOrder: (p: ManualOrderPayload) => request<{ order: StoreOrder }>('POST', '/api/admin/orders', p),
     putVoucher: (v: Voucher, originalCode: string) =>
       request<{ vouchers: Voucher[] }>('PUT', `/api/admin/vouchers/${enc(originalCode)}`, v),
     deleteVoucher: (code: string) => request<{ vouchers: Voucher[] }>('DELETE', `/api/admin/vouchers/${enc(code)}`),
